@@ -250,7 +250,7 @@ The UI says "host" for both backends; with Salt a host is a minion.
 | `D` | distribution overview: hosts, vulnerable hosts, CVEs, queried ecosystems |
 | `s` | minimum severity (default: critical only, config `min_severity`) |
 | `v` | vulnerable only: hides hosts without CVEs and, in the host packages and containers tabs, unaffected packages (default: off - all hosts and packages are shown; config `only_vulnerable`) |
-| `o` | sort order of the host table (host, CVEs, version, OS); with the focus in the CVE tab its order: CVSS (highest first, default), package name, number of CVEs, severity |
+| `o` | sort order of the host table (host, CVEs, number of packages - most first, OS); with the focus in the CVE tab its order: CVSS (highest first, default), package name, number of CVEs, severity |
 | `c` / `C` | restart CVE matching / with an emptied cache |
 | `e` | export the CVEs of the shown hosts as CSV (one line per host and CVE) |
 | `E` | export the packages of the shown hosts as CSV, as in tabs 2 and 3 (search, filter and `v` apply): host, os, scope, container, image, manager, package, version, source package, CVEs, top severity, update to |

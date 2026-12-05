@@ -51,7 +51,8 @@ DISTROS = [
 KNOWN_OS = RHEL_FAMILY | SUSE_FAMILY | {"debian", "ubuntu"}
 MIN_SEV = [("all", "UNKNOWN"), ("low+", "LOW"), ("medium+", "MEDIUM"),
            ("high+", "HIGH"), ("critical only", "CRITICAL")]
-SORTS = ["Host", "CVEs", "Version", "OS"]
+SORTS = ["Host", "CVEs", "Packages", "OS"]
+SORT_ALIASES = {"Version": "Packages"}                # saved by older versions
 CVE_SORTS = ["CVSS", "Package", "CVEs", "Severity"]   # CVE tab (o with the focus in the tab)
 TABS = ["CVEs", "Host packages", "Containers/images", "Files/processes", "Notes"]
 NAME_RE = re.compile(r"^(\*|(?=.*[A-Za-z0-9])[A-Za-z0-9._+*?-]+)$")   # '*' = all installed
@@ -114,7 +115,7 @@ View
   s               minimum severity (all, low+ ... critical only; default: critical)
   v               vulnerable only on/off: hides hosts without CVEs and
                   unaffected packages (default: off = everything is shown)
-  o               sort order of the host table (host, CVEs, version, OS); with
+  o               sort order of the host table (host, CVEs, packages, OS); with
                   the focus in the CVE tab: its order (CVSS - highest first,
                   package name, number of CVEs, severity)
   D               distribution overview (ecosystems, vulnerable hosts)
@@ -249,7 +250,8 @@ class App(object):
         # initial severity filter from the config ("min_severity", default CRITICAL)
         want = str(cfg.get("min_severity", "CRITICAL")).upper()
         self.minsev = next((i for i, (_, lvl) in enumerate(MIN_SEV) if lvl == want), 0)
-        self.sort = SORTS.index(cfg.get("sort")) if cfg.get("sort") in SORTS else 0
+        srt = SORT_ALIASES.get(cfg.get("sort"), cfg.get("sort"))
+        self.sort = SORTS.index(srt) if srt in SORTS else 0
         self.cve_sort = CVE_SORTS.index(cfg.get("cve_sort")) if cfg.get("cve_sort") in CVE_SORTS else 0
         self.only_vuln = bool(cfg.get("only_vulnerable", False))
         self.tab = 0
@@ -549,8 +551,18 @@ class App(object):
                 top = max([SEV_RANK.get(m["severity"], 0) for m in ms] or [-1])
                 return (-top, -len(ms), r["minion"])
             out.sort(key=key)
-        elif s == "Version":
-            out.sort(key=lambda r: (ps_vulndb._vt(self.version_str(r, short=True)), r["minion"]))
+        elif s == "Packages":
+            if self.component() == "*":
+                # full scan: most packages first - with a Pkg search the matching ones
+                def npkg(r):
+                    vm = self.view_match(r) if self.view() else None
+                    if vm is not None:
+                        return len(vm[0]) + len(vm[1])
+                    return sum(1 for f in r.get("findings") or [] if f.get("pkg"))
+                out.sort(key=lambda r: (-npkg(r), r["minion"]))
+            else:
+                # deep search result: by the version found
+                out.sort(key=lambda r: (ps_vulndb._vt(self.version_str(r, short=True)), r["minion"]))
         elif s == "OS":
             out.sort(key=lambda r: (r.get("os", ""), r["minion"]))
         else:
@@ -2165,6 +2177,8 @@ class App(object):
                              "on": bool(file_v[key] if key in file_v else cfg.get(key, ps_config.DEFAULTS.get(key)))})
             elif kind == "value":
                 v = file_v[key] if key in file_v else cfg.get(key, ps_config.DEFAULTS.get(key))
+                if key == "sort":
+                    v = SORT_ALIASES.get(v, v)
                 if typ == "cmd":
                     v = " ".join(shlex.quote(x) for x in (v or []))
                 rows.append({"kind": "value", "key": key, "label": label, "type": typ,

@@ -55,7 +55,7 @@ DEFAULTS = {
     "include_remote": False,                # deep search: also search NFS/CIFS/sshfs mounts (--include-remote)
     "cmd_timeout": 30,                      # seconds per command on the host (docker, rpm ...)
     "find_timeout": 300,                    # seconds for the file search (deep search)
-    "sort": "Host",                         # sort order at start: Host, CVEs, Version, OS
+    "sort": "Host",                         # sort order at start: Host, CVEs, Packages, OS
     "cve_sort": "CVSS",                     # order of the CVE tab: CVSS (highest first), Package, CVEs, Severity
     "message_seconds": 5,                   # how long messages stay above the key list
 
