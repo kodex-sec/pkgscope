@@ -147,6 +147,7 @@ results/, cache/              scan results and CVE answers (created at runtime, 
   matching, settings, configuration, testing with fake-salt
 - [salt/pkgscope/README.md](salt/pkgscope/README.md) - the check script:
   what it checks, options, JSON format, running it directly via Salt
+- [SECURITY.md](SECURITY.md) - how to report a security problem
 
 ## Migrating from compscan
 
