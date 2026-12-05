@@ -112,7 +112,7 @@ View
                   (also in this help and the other windows)
   gg  G           first / last row (table and details)
   d               filter by distribution (All, RHEL/Rocky/Alma, Debian, Ubuntu, SUSE)
-  s               minimum severity (all, low+ ... critical only; default: critical)
+  s               minimum severity (all, low+ ... critical only; default: high+)
   v               vulnerable only on/off: hides hosts without CVEs and
                   unaffected packages (default: off = everything is shown)
   o               sort order of the host table (host, CVEs, packages, OS); with
@@ -247,8 +247,8 @@ class App(object):
         self.filter = LineEdit("*")
         self.focus = "table" if args.component else "comp"
         self.distro = 0
-        # initial severity filter from the config ("min_severity", default CRITICAL)
-        want = str(cfg.get("min_severity", "CRITICAL")).upper()
+        # initial severity filter from the config ("min_severity", default HIGH)
+        want = str(cfg.get("min_severity", "HIGH")).upper()
         self.minsev = next((i for i, (_, lvl) in enumerate(MIN_SEV) if lvl == want), 0)
         srt = SORT_ALIASES.get(cfg.get("sort"), cfg.get("sort"))
         self.sort = SORTS.index(srt) if srt in SORTS else 0

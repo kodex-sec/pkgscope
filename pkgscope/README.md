@@ -248,7 +248,7 @@ The UI says "host" for both backends; with Salt a host is a minion.
 | `gg` / `G` | first / last row, in the host table and in the details |
 | `d` | filter by distribution: All, RHEL/Rocky/Alma, Debian, Ubuntu, SUSE, Other |
 | `D` | distribution overview: hosts, vulnerable hosts, CVEs, queried ecosystems |
-| `s` | minimum severity (default: critical only, config `min_severity`) |
+| `s` | minimum severity (default: high and critical, config `min_severity`) |
 | `v` | vulnerable only: hides hosts without CVEs and, in the host packages and containers tabs, unaffected packages (default: off - all hosts and packages are shown; config `only_vulnerable`) |
 | `o` | sort order of the host table (host, CVEs, number of packages - most first, OS); with the focus in the CVE tab its order: CVSS (highest first, default), package name, number of CVEs, severity |
 | `c` / `C` | restart CVE matching / with an emptied cache |
@@ -360,7 +360,7 @@ Loaded in this order: `/etc/pkgscope.json`,
 | `nvd_api_key` | [NVD API key](https://nvd.nist.gov/developers/request-an-api-key); without a key max. 5 requests per 30 s |
 | `use_nvd`, `use_osv` | sources on/off |
 | `osv_url`, `nvd_url` | API addresses (settings page `S`), default `https://api.osv.dev/v1` and `https://services.nvd.nist.gov/rest/json/cves/2.0` - e.g. for an internal mirror |
-| `min_severity` | initial severity filter: `UNKNOWN` (= all), `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` (default) |
+| `min_severity` | initial severity filter: `UNKNOWN` (= all), `LOW`, `MEDIUM`, `HIGH` (default), `CRITICAL` |
 | `only_vulnerable` | start with "vulnerable only" (key `v`): hide hosts without CVEs and unaffected packages (default `false`) |
 | `include_related_packages` | also check packages such as `python3-requests` |
 | `ecosystems` | distribution → OSV ecosystem(s); key `rhel:10` takes precedence over `rhel` |
