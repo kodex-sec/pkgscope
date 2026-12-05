@@ -1,0 +1,161 @@
+# PkgScope
+
+**Package inventory and CVE scanner for Linux server fleets.**
+
+PkgScope collects every installed package of your servers - including the
+packages inside running Docker and Podman containers - in one scan, keeps
+the result, and lets you search it in a console UI: which hosts run
+`openssl`, which ones are affected by `CVE-2026-1234`, which packages need an
+update and to which version. The versions are matched against the security
+advisories of each distribution, so backported fixes are taken into account.
+
+It runs through **Salt** or plain **ssh**; nothing is installed on the
+servers, and the servers need no internet access.
+
+```
+ PkgScope   Pkg: openssl            Target: web*                 CVE Filter: *
+ loaded: * / web* from 2026-12-03 11:19  |  Severity: critical only  |  Packages 'openssl': 2 of 3 hosts
+ HOST    OS                          STATUS  PACKAGES                                              CVEs  (C/H/M/L)
+ web01   Rocky Linux 9.6             FOUND   4 packages: openssl 1:3.5.1-3.el9, openssl-libs ...     2  C2
+ web02   Debian GNU/Linux 13 (trixie) FOUND  3 packages: openssl 3.5.1-1, libssl3t64 3.5.1-1 ...     1  C1
+── 1 CVEs ─ 2 Host packages ─ 3 Containers/images ─ 4 Files/processes ─ 5 Notes ───────────────────
+   SEVERITY  CVSS  CVEs  PACKAGE          INSTALLED          UPDATE TO (fixes all)  CVE IDS
+ ▸ CRITICAL   9.8     2  openssl (+1)     1:3.5.1-3.el9      1:3.5.1-5.el9          CVE-2026-...
+ p:Pkg t:Target T:Hosts r:Rescan host R:Full scan f:CVE filter d:Distro s:Sev v:Vulnerable ...
+```
+
+## Features
+
+- **Full scan, then search** - one scan collects all packages (rpm, dpkg,
+  apk in containers) of all hosts; afterwards searching (`php`, `php*`,
+  `*ssl*`) is instant and needs no new scan. Results are kept on disk and
+  loaded at the next start.
+- **CVE matching per distribution** via [OSV.dev](https://osv.dev):
+  Red Hat, Rocky, Alma, Debian, Ubuntu, SUSE/openSUSE, Alpine - with the
+  update that fixes all CVEs of a package. Optionally
+  [NVD](https://nvd.nist.gov) for software that is not a package.
+- **Containers** - running Docker/Podman/nerdctl containers, rootless ones
+  too, with image and container OS; images without a shell are read via
+  `cp`.
+- **CVE filter** - which hosts are affected by a CVE or advisory
+  (`CVE-2026-1234`, `RHSA-2026:`, `CVE-2026-*`).
+- **Deep search** for software that is not a package: files, programs,
+  processes, systemd units, container ENV and image layers.
+- **Robust** - unreachable hosts keep their last data (marked `STALE`),
+  failed CVE queries are shown as `incomplete` and never as clean, scans can
+  be cancelled at any time (`Esc`).
+- **Exports** - CSV of the packages or of the CVEs.
+- **Settings page** (`S`) for the connection, what is scanned, limits,
+  display and CVE sources.
+
+Supported servers: RHEL, Rocky, Alma, CentOS, Debian, Ubuntu, SLES,
+openSUSE (bash, rpm or dpkg). The UI runs on Linux or macOS with Python 3.6
+or newer, standard library only.
+
+## Quick start
+
+```bash
+git clone https://github.com/kodex-sec/pkgscope.git
+cd pkgscope
+./pkgscope/pkgscope.py
+```
+
+At the first start PkgScope uses **Salt** if the `salt` command is
+available; otherwise it asks how to reach the hosts (ssh, this host only, or
+a simulation). The choice is saved and can be changed later on the settings
+page (`S`). Then enter a target and press Enter for the full scan, and search
+packages with `p`.
+
+**With Salt** (on the Salt master), deploy the check script once:
+
+```bash
+cp -r salt/pkgscope /srv/salt/
+./pkgscope/pkgscope.py -t 'web*'
+```
+
+**With ssh** (no Salt): list the hosts in `hosts.csv` (see
+[hosts.csv.example](hosts.csv.example)). The hosts need a key-based ssh
+login and root or password-less `sudo`:
+
+```bash
+printf 'host\nweb01.example.com\ndb01.example.com\n' > hosts.csv
+./pkgscope/pkgscope.py --backend ssh
+```
+
+**This host only:**
+
+```bash
+sudo ./pkgscope/pkgscope.py --backend local
+```
+
+**Try it without servers** - fake-salt simulates several minions with the
+local host's data:
+
+```bash
+env FAKE_SALT_MINIONS=web01,web02,db01 ./pkgscope/pkgscope.py --backend fake
+```
+
+## How it works
+
+1. PkgScope sends one script, [pkgscope-check.sh](salt/pkgscope/pkgscope-check.sh),
+   to the hosts (Salt `cmd.script`, or ssh). It runs as root, reads the
+   package lists (`rpm -qa`, `dpkg-query`, and inside containers
+   `rpm`/`dpkg`/`apk`) and returns JSON. Nothing is installed or changed on
+   the hosts; over ssh the temporary copy of the script is removed again.
+2. The UI matches the package versions against OSV.dev (batched, cached)
+   and shows the results per host, package, container and CVE.
+3. The result is saved in `results/` and loaded at the next start; CVE data
+   older than 24 h is matched again without a new scan.
+
+The help page (`?`) lists every command that runs on the hosts.
+
+## Security and privacy
+
+- **Data sent to the internet:** only ecosystem, package name and version
+  to `api.osv.dev` (and, for the deep search, product and version to
+  `services.nvd.nist.gov`) - no host names, IP addresses or other host
+  data. A proxy can be set.
+- **On the hosts** the check script runs as root and only reads. The deep
+  search (`F6`/`F7`) also calls found programs with `--version` (only root-owned
+  binaries outside home and temp directories) and runs `exec` in running
+  containers; both can be switched off on the settings page.
+- **Stored data:** the results (`results/`, the software inventory of your
+  hosts) and the settings (`~/.config/pkgscope/config.json`, may hold an NVD
+  API key and a proxy) are written readable by the owner only.
+  `results/` and `hosts.csv` are in `.gitignore`.
+
+## Layout
+
+```
+pkgscope/                     console UI
+  pkgscope.py                 entry point
+  ps_backend.py               execution via Salt, ssh or locally
+  ps_vulndb.py                CVE matching (OSV.dev, NVD)
+  ps_data.py                  data logic: packages, CVEs, kernels, containers
+  ps_config.py                configuration
+salt/pkgscope/                for the Salt file server
+  pkgscope-check.sh           check script that runs on the hosts
+test/fake-salt                stand-in for the salt CLI (testing without a Salt master)
+test/test_ps_data.py          unit tests of the data logic
+hosts.csv.example             host list for ssh
+results/, cache/              scan results and CVE answers (created at runtime, not in git)
+```
+
+## Documentation
+
+- [pkgscope/README.md](pkgscope/README.md) - the UI: keys, search, CVE
+  matching, settings, configuration, testing with fake-salt
+- [salt/pkgscope/README.md](salt/pkgscope/README.md) - the check script:
+  what it checks, options, JSON format, running it directly via Salt
+
+## Migrating from compscan
+
+PkgScope was called *compscan* before. Settings, saved results and the hosts
+file of the old name (`~/.config/compscan/`, `~/.cache/compscan/results/`)
+are still read. With Salt, deploy the check script under its new path
+(`cp -r salt/pkgscope /srv/salt/`); the old `salt://component_check/` can be
+removed afterwards.
+
+## License
+
+PkgScope is released under the [MIT License](LICENSE).

@@ -1,0 +1,811 @@
+"""CVE matching.
+
+- Distribution packages (rpm/dpkg/apk, host and containers) against OSV.dev.
+  OSV contains the advisories of Rocky (RLSA), Alma (ALSA), Red Hat (RHSA),
+  Debian (DSA/DLA/DEBIAN-CVE), Ubuntu (USN/UBUNTU-CVE), SUSE/openSUSE
+  (SUSE-SU/openSUSE-SU) and Alpine, and compares versions using the rules of
+  the respective package manager. Backported fixes are therefore handled
+  correctly.
+- Upstream versions without a distribution package (container images such as
+  python:3.12, self-compiled in /usr/local) against the NVD via CPE.
+"""
+import hashlib
+import json
+import math
+import os
+import queue
+import re
+import shutil
+import socket
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+import ps_config
+
+SEVERITIES = ["UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
+SEV_RANK = dict((s, i) for i, s in enumerate(SEVERITIES))
+SEV_LABEL = {"CRITICAL": "CRITICAL", "HIGH": "HIGH", "MEDIUM": "MEDIUM",
+             "LOW": "LOW", "UNKNOWN": "UNKNOWN"}
+
+_TEXT_SEV = {
+    "critical": "CRITICAL", "important": "HIGH", "high": "HIGH",
+    "moderate": "MEDIUM", "medium": "MEDIUM", "low": "LOW",
+    "negligible": "LOW", "unimportant": "LOW",
+}
+
+USER_AGENT = "pkgscope/1.0 (component CVE check)"
+
+
+# ---------------------------------------------------------------------------
+# Severity / CVSS
+# ---------------------------------------------------------------------------
+
+def norm_text_sev(s):
+    if not s or not isinstance(s, str):
+        return None
+    s = s.strip().lower()
+    if not s:
+        return None
+    return _TEXT_SEV.get(s) or _TEXT_SEV.get(s.split()[0])
+
+
+def score_to_sev(score):
+    if score is None:
+        return "UNKNOWN"
+    if score >= 9.0:
+        return "CRITICAL"
+    if score >= 7.0:
+        return "HIGH"
+    if score >= 4.0:
+        return "MEDIUM"
+    if score > 0:
+        return "LOW"
+    return "UNKNOWN"
+
+
+def _roundup(x):
+    i = int(round(x * 100000))
+    if i % 10000 == 0:
+        return i / 100000.0
+    return (math.floor(i / 10000) + 1) / 10.0
+
+
+def cvss3_score(vector):
+    """Compute the CVSS v3.x base score from the vector."""
+    try:
+        m = dict(p.split(":", 1) for p in vector.split("/")[1:])
+        av = {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2}[m["AV"]]
+        ac = {"L": 0.77, "H": 0.44}[m["AC"]]
+        ui = {"N": 0.85, "R": 0.62}[m["UI"]]
+        scope_changed = m["S"] == "C"
+        pr = {"N": 0.85, "L": 0.68 if scope_changed else 0.62,
+              "H": 0.5 if scope_changed else 0.27}[m["PR"]]
+        cia = {"H": 0.56, "L": 0.22, "N": 0.0}
+        iss = 1 - (1 - cia[m["C"]]) * (1 - cia[m["I"]]) * (1 - cia[m["A"]])
+        if scope_changed:
+            impact = 7.52 * (iss - 0.029) - 3.25 * (iss - 0.02) ** 15
+        else:
+            impact = 6.42 * iss
+        expl = 8.22 * av * ac * pr * ui
+        if impact <= 0:
+            return 0.0
+        if scope_changed:
+            return _roundup(min(1.08 * (impact + expl), 10))
+        return _roundup(min(impact + expl, 10))
+    except (KeyError, ValueError, AttributeError, TypeError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Versions (upstream)
+# ---------------------------------------------------------------------------
+
+def _vt(v):
+    return [(0, int(x)) if x.isdigit() else (1, x)
+            for x in re.findall(r"\d+|[a-zA-Z]+", v or "")]
+
+
+def vcmp(a, b):
+    ta, tb = _vt(a), _vt(b)
+    return (ta > tb) - (ta < tb)
+
+
+# ---------------------------------------------------------------------------
+# Distribution -> OSV ecosystem
+# ---------------------------------------------------------------------------
+
+def ecosystems_for(os_id, version_id, os_like, cfg):
+    eco = cfg["ecosystems"]
+    if not version_id:
+        return []
+    v = str(version_id)
+    parts = v.split(".")
+    major = parts[0]
+    minor = parts[1] if len(parts) > 1 else "0"
+
+    tmpl, used = None, ""
+    for cand in [(os_id or "").lower()] + (os_like or "").lower().split():
+        if not cand:
+            continue
+        if "%s:%s" % (cand, major) in eco:
+            tmpl, used = eco["%s:%s" % (cand, major)], cand
+            break
+        if cand in eco:
+            tmpl, used = eco[cand], cand
+            break
+    if not tmpl:
+        return []
+
+    sp = " SP%s" % minor if minor not in ("", "0") else ""
+    ubuntu = ""
+    if used == "ubuntu" and len(parts) >= 2:
+        lts = parts[1] == "04" and parts[0].isdigit() and int(parts[0]) % 2 == 0
+        ubuntu = "Ubuntu:%s:LTS" % v if lts else "Ubuntu:%s" % v
+    out = []
+    for t in tmpl:
+        expanded = [t]
+        if "{minor_range}" in t:
+            n = int(minor) if minor.isdigit() else 0
+            expanded = [t.replace("{minor_range}", "%s.%d" % (major, i)) for i in range(n + 1)]
+        for x in expanded:
+            try:
+                e = x.format(major=major, minor=minor, version=v, sp=sp, ubuntu=ubuntu)
+            except (KeyError, IndexError):
+                continue
+            if e and e not in out:
+                out.append(e)
+    return out
+
+
+def cpe_for(component, cfg):
+    m = cfg.get("cpe", {})
+    c = component.lower()
+    cands = [c, re.sub(r"[0-9.]+$", "", c), re.sub(r"^lib", "", c)]
+    for k in cands:
+        if k in m:
+            parts = m[k].split(":")
+            if len(parts) == 2:
+                return parts[0], parts[1]
+    return None
+
+
+# ---------------------------------------------------------------------------
+# HTTP + Cache
+# ---------------------------------------------------------------------------
+
+class HttpError(Exception):
+    def __init__(self, code, msg):
+        Exception.__init__(self, "HTTP %s: %s" % (code, msg))
+        self.code = code
+
+
+class Http(object):
+    def __init__(self, cfg):
+        self.timeout = cfg.get("http_timeout", 30)
+        handlers = []
+        if cfg.get("proxy"):
+            handlers.append(urllib.request.ProxyHandler(
+                {"http": cfg["proxy"], "https": cfg["proxy"]}))
+        self.opener = urllib.request.build_opener(*handlers)
+
+    def request(self, url, data=None, headers=None, retries=3):
+        hdr = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+        hdr.update(headers or {})
+        body = None
+        if data is not None:
+            body = json.dumps(data).encode("utf-8")
+            hdr["Content-Type"] = "application/json"
+        delay = 2.0
+        for attempt in range(retries + 1):
+            req = urllib.request.Request(url, data=body, headers=hdr)
+            try:
+                resp = self.opener.open(req, timeout=self.timeout)
+                try:
+                    return json.loads(resp.read().decode("utf-8"))
+                finally:
+                    resp.close()
+            except urllib.error.HTTPError as e:
+                if e.code in (429, 500, 502, 503, 504) and attempt < retries:
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                try:
+                    msg = e.read().decode("utf-8", "replace")[:200]
+                except Exception:
+                    msg = str(e)
+                raise HttpError(e.code, msg)
+            except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
+                if attempt < retries:
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                raise HttpError(0, "Connection failed: %s" % getattr(e, "reason", e))
+
+
+class DiskCache(object):
+    def __init__(self, base, ttl_hours):
+        self.base = base
+        self.ttl = float(ttl_hours) * 3600
+        self.mem = {}
+        self.lock = threading.Lock()
+
+    def _path(self, ns, key):
+        h = hashlib.sha1(key.encode("utf-8")).hexdigest()
+        return os.path.join(self.base, ns, h[:2], h + ".json")
+
+    def get(self, ns, key):
+        k = (ns, key)
+        with self.lock:
+            if k in self.mem:
+                return self.mem[k]
+        p = self._path(ns, key)
+        try:
+            if time.time() - os.path.getmtime(p) > self.ttl:
+                return None
+            with open(p) as fh:
+                v = json.load(fh)
+        except (OSError, IOError, ValueError):
+            return None
+        with self.lock:
+            self.mem[k] = v
+        return v
+
+    def put(self, ns, key, value):
+        with self.lock:
+            self.mem[(ns, key)] = value
+        p = self._path(ns, key)
+        try:
+            d = os.path.dirname(p)
+            if not os.path.isdir(d):
+                if not os.path.isdir(self.base):
+                    os.makedirs(self.base, 0o700)       # owner only, like the results
+                os.makedirs(d)
+            tmp = "%s.%d.tmp" % (p, threading.current_thread().ident)
+            with open(tmp, "w") as fh:
+                json.dump(value, fh)
+            os.rename(tmp, p)
+        except (OSError, IOError):
+            pass
+
+    def prune(self):
+        """Delete expired cache files (they would be fetched again anyway)."""
+        limit = time.time() - self.ttl
+        for ns in ("osvq", "osvv", "nvd"):
+            for root, _dirs, files in os.walk(os.path.join(self.base, ns)):
+                for f in files:
+                    if not (f.endswith(".json") or f.endswith(".tmp")):
+                        continue
+                    p = os.path.join(root, f)
+                    try:
+                        if os.path.getmtime(p) < limit:
+                            os.remove(p)
+                    except OSError:
+                        pass
+
+    def clear(self):
+        with self.lock:
+            self.mem = {}
+        for ns in ("osvq", "osvv", "nvd"):
+            shutil.rmtree(os.path.join(self.base, ns), ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# OSV
+# ---------------------------------------------------------------------------
+
+class EcosystemUnknown(Exception):
+    pass
+
+
+class OSV(object):
+    BATCH = 1000            # max. queries per /v1/querybatch request
+
+    def __init__(self, cfg, http, cache):
+        self.url = cfg["osv_url"].rstrip("/")
+        self.http = http
+        self.cache = cache
+        self.bad_ecos = set()
+        self.good_ecos = set()
+
+    def vuln(self, vid):
+        """Full record of one vuln (cache or GET /v1/vulns/<id>), None if gone."""
+        v = self.cache.get("osvv", vid)
+        if v is not None:
+            return v
+        try:
+            v = self.http.request(self.url + "/vulns/" + urllib.parse.quote(vid, safe=""))
+        except HttpError as e:
+            if e.code == 404:
+                return None
+            raise
+        self.cache.put("osvv", vid, v)
+        return v
+
+    def prefetch(self, keys):
+        """Fill the query cache for many (eco, name, version) keys with few
+        requests (/v1/querybatch returns only vuln IDs; records are loaded
+        later by query() via vuln()). Errors are ignored: query() then falls
+        back to single requests."""
+        todo, seen = [], set()
+        for eco, name, ver in keys:
+            if eco in self.bad_ecos:
+                continue
+            k = "%s|%s|%s" % (eco, name, ver)
+            if k in seen or self.cache.get("osvq", k) is not None:
+                continue
+            seen.add(k)
+            if eco not in self.good_ecos:
+                # A batch with an unknown ecosystem fails as a whole, so each
+                # ecosystem is validated once with a single query first.
+                try:
+                    self.query(eco, name, ver)
+                    self.good_ecos.add(eco)
+                except EcosystemUnknown:
+                    pass
+                except HttpError:
+                    return
+                continue
+            todo.append((eco, name, ver, k))
+        for i in range(0, len(todo), self.BATCH):
+            chunk = todo[i:i + self.BATCH]
+            body = {"queries": [{"package": {"name": n, "ecosystem": e}, "version": v}
+                                for e, n, v, _ in chunk]}
+            try:
+                r = self.http.request(self.url + "/querybatch", body)
+            except HttpError:
+                return
+            for (e, n, v, k), res in zip(chunk, r.get("results") or []):
+                if res.get("next_page_token"):
+                    continue    # many vulns: query() pages through them itself
+                self.cache.put("osvq", k, [x.get("id", "") for x in (res.get("vulns") or [])])
+
+    def query(self, eco, name, version):
+        """Returns all vulns (full records) that affect this version."""
+        if eco in self.bad_ecos:
+            raise EcosystemUnknown(eco)
+        key = "%s|%s|%s" % (eco, name, version)
+        ids = self.cache.get("osvq", key)
+        if ids is not None:
+            return [v for v in (self.vuln(i) for i in ids) if v]
+        vulns = []
+        token = None
+        while True:
+            q = {"package": {"name": name, "ecosystem": eco}, "version": version}
+            if token:
+                q["page_token"] = token
+            try:
+                r = self.http.request(self.url + "/query", q)
+            except HttpError as e:
+                if e.code == 400:
+                    self.bad_ecos.add(eco)
+                    raise EcosystemUnknown(eco)
+                raise
+            vulns.extend(r.get("vulns") or [])
+            token = r.get("next_page_token")
+            if not token:
+                break
+        for v in vulns:
+            self.cache.put("osvv", v.get("id", ""), v)
+        self.cache.put("osvq", key, [v.get("id", "") for v in vulns])
+        return vulns
+
+
+def _osv_affected(v, eco, names):
+    for a in v.get("affected") or []:
+        p = a.get("package") or {}
+        if p.get("ecosystem") == eco and p.get("name") in names:
+            yield a
+
+
+def _osv_fixed(v, eco, names):
+    fixed = []
+    for a in _osv_affected(v, eco, names):
+        for r in a.get("ranges") or []:
+            for e in r.get("events") or []:
+                if "fixed" in e:
+                    fx = re.sub(r"^0:", "", e["fixed"])   # drop epoch 0
+                    if fx not in fixed:
+                        fixed.append(fx)
+    return fixed
+
+
+def _osv_severity(v, eco, names):
+    text = None
+    score = None
+    vector = ""
+    for s in v.get("severity") or []:
+        t, sc = s.get("type", ""), s.get("score", "")
+        if t == "CVSS_V3":
+            val = cvss3_score(sc)
+            if val is not None and (score is None or val > score):
+                score, vector = val, sc
+        elif t == "CVSS_V4" and not vector:
+            vector = sc
+        elif t == "Ubuntu":
+            text = text or norm_text_sev(sc)
+    ds = v.get("database_specific") or {}
+    text = text or norm_text_sev(ds.get("severity"))
+    for a in list(_osv_affected(v, eco, names)) or (v.get("affected") or []):
+        for d in (a.get("ecosystem_specific") or {}, a.get("database_specific") or {}):
+            if not isinstance(d, dict):
+                continue
+            for k in ("severity", "urgency", "priority"):
+                text = text or norm_text_sev(d.get(k))
+    sev = text or score_to_sev(score)
+    return sev, score, vector
+
+
+def osv_entries(v, eco, names):
+    """One OSV record -> one entry per CVE."""
+    if v.get("withdrawn"):
+        return []
+    ids = [v.get("id", "")] + list(v.get("aliases") or []) + list(v.get("upstream") or [])
+    cves = sorted(set(i for i in ids if i.startswith("CVE-")))
+    # Advisory IDs: RLSA/RHSA/ALSA/DSA/DLA/USN/SUSE-SU (Ubuntu lists USNs under "related")
+    advisories = []
+    for i in [v.get("id", "")] + list(v.get("aliases") or []) + list(v.get("related") or []):
+        if i and not i.startswith("CVE-") and i not in advisories:
+            advisories.append(i)
+    sev, score, vector = _osv_severity(v, eco, names)
+    summary = " ".join((v.get("summary") or (v.get("details") or "").strip().split("\n")[0]).split())
+    base = {
+        "advisories": advisories, "severity": sev, "score": score, "vector": vector,
+        "fixed": _osv_fixed(v, eco, names), "summary": summary[:300],
+        "details": (v.get("details") or "")[:6000], "published": v.get("published", ""),
+        "refs": [r.get("url") for r in (v.get("references") or []) if r.get("url")][:20],
+        "source": "OSV", "eco": eco,
+    }
+    out = []
+    for c in (cves or [v.get("id", "")]):
+        e = dict(base)
+        e["cve"] = c
+        out.append(e)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# NVD
+# ---------------------------------------------------------------------------
+
+class NVD(object):
+    def __init__(self, cfg, http, cache):
+        self.url = cfg["nvd_url"]
+        self.key = cfg.get("nvd_api_key") or os.environ.get("NVD_API_KEY", "")
+        self.http = http
+        self.cache = cache
+        self.lock = threading.Lock()
+        self.last = 0.0
+        # Without an API key: 5 requests / 30 s
+        self.interval = 0.7 if self.key else 6.5
+
+    def by_cpe(self, vendor, product, version):
+        key = "%s:%s:%s" % (vendor, product, version)
+        c = self.cache.get("nvd", key)
+        if c is not None:
+            return c
+        out = []
+        start = 0
+        while True:
+            with self.lock:
+                wait = self.interval - (time.time() - self.last)
+                if wait > 0:
+                    time.sleep(wait)
+                self.last = time.time()
+            q = urllib.parse.urlencode({
+                "virtualMatchString": "cpe:2.3:a:%s:%s:%s" % (vendor, product, version),
+                "resultsPerPage": 2000, "startIndex": start})
+            hdr = {"apiKey": self.key} if self.key else None
+            r = self.http.request(self.url + "?" + q, headers=hdr)
+            vulns = r.get("vulnerabilities") or []
+            for item in vulns:
+                e = self._parse(item.get("cve") or {}, vendor, product, version)
+                if e:
+                    out.append(e)
+            start += len(vulns)
+            if not vulns or start >= int(r.get("totalResults", 0)):
+                break
+        self.cache.put("nvd", key, out)
+        return out
+
+    @staticmethod
+    def _in_range(ver, m):
+        if m.get("versionStartIncluding") and vcmp(ver, m["versionStartIncluding"]) < 0:
+            return False
+        if m.get("versionStartExcluding") and vcmp(ver, m["versionStartExcluding"]) <= 0:
+            return False
+        if m.get("versionEndIncluding") and vcmp(ver, m["versionEndIncluding"]) > 0:
+            return False
+        if m.get("versionEndExcluding") and vcmp(ver, m["versionEndExcluding"]) >= 0:
+            return False
+        return True
+
+    def _parse(self, c, vendor, product, version):
+        cid = c.get("id")
+        if not cid:
+            return None
+        desc = ""
+        for d in c.get("descriptions") or []:
+            if d.get("lang") == "en":
+                desc = d.get("value", "")
+                break
+        score, sev, vector = None, "", ""
+        metrics = c.get("metrics") or {}
+        for k in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV40", "cvssMetricV2"):
+            lst = metrics.get(k) or []
+            if lst:
+                m = lst[0]
+                for x in lst:
+                    if x.get("type") == "Primary":
+                        m = x
+                        break
+                d = m.get("cvssData") or {}
+                score = d.get("baseScore")
+                vector = d.get("vectorString", "")
+                sev = (d.get("baseSeverity") or m.get("baseSeverity") or "").upper()
+                break
+        if sev not in SEV_RANK:
+            sev = score_to_sev(score)
+        # virtualMatchString also matches CPEs that are only listed as a platform
+        # ("running on"). Only count it if vendor:product itself is marked as
+        # vulnerable and the version lies within the affected range.
+        fixed = []
+        affected = False
+        needle = ":%s:%s:" % (vendor, product)
+        for conf in c.get("configurations") or []:
+            for node in conf.get("nodes") or []:
+                for m in node.get("cpeMatch") or []:
+                    crit = m.get("criteria", "")
+                    if not m.get("vulnerable") or needle not in crit:
+                        continue
+                    fields = crit.split(":")
+                    cver = fields[5] if len(fields) > 5 else "*"
+                    if cver not in ("*", "-"):
+                        hit = vcmp(cver, version) == 0
+                    else:
+                        hit = self._in_range(version, m)
+                    if not hit:
+                        continue
+                    affected = True
+                    if m.get("versionEndExcluding") and m["versionEndExcluding"] not in fixed:
+                        fixed.append(m["versionEndExcluding"])
+        if not affected:
+            return None
+        fixed.sort(key=_vt)
+        return {
+            "cve": cid, "advisories": [], "severity": sev, "score": score, "vector": vector,
+            "fixed": fixed[:1], "summary": " ".join(desc.split(". ")[0].split())[:300], "details": desc[:6000],
+            "published": c.get("published", ""),
+            "refs": [r.get("url") for r in (c.get("references") or []) if r.get("url")][:20],
+            "source": "NVD", "eco": "NVD cpe:%s:%s" % (vendor, product),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Matching per minion (background thread)
+# ---------------------------------------------------------------------------
+
+_PKG_SRC_RE = re.compile(r"(^|, )(rpm|dpkg):|exec:(rpm|dpkg|apk):")
+
+
+# CVE check states that are finished ('incomplete': some queries failed)
+FINISHED = ("done", "incomplete", "error")
+
+
+class CveChecker(object):
+    def __init__(self, cfg):
+        self.cfg = cfg
+        http = Http(cfg)
+        self.cache = DiskCache(os.path.join(ps_config.cache_path(cfg), "vuln"), cfg.get("cache_ttl_hours", 24))
+        pr = threading.Thread(target=self.cache.prune)      # expired answers, in the background
+        pr.daemon = True
+        pr.start()
+        self.osv = OSV(cfg, http, self.cache)
+        self.nvd = NVD(cfg, http, self.cache)
+        self.results = {}       # minion -> {"state", "matches", "notes", "ecos"}
+        self.lock = threading.Lock()
+        self.q = queue.Queue()
+        self.pool = ThreadPoolExecutor(max_workers=8)
+        self.generation = 0
+        t = threading.Thread(target=self._worker)
+        t.daemon = True
+        t.start()
+
+    # --- Control -------------------------------------------------------------
+    def reset(self):
+        with self.lock:
+            self.generation += 1
+            self.results = {}
+
+    def submit(self, row, component):
+        with self.lock:
+            self.results[row["minion"]] = {"state": "queued", "matches": [], "notes": [], "ecos": []}
+            gen = self.generation
+        self.q.put((gen, row, component))
+
+    def load(self, results):
+        with self.lock:
+            self.generation += 1
+            self.results = dict(results or {})
+
+    def get(self, minion):
+        with self.lock:
+            return self.results.get(minion)
+
+    def put(self, minion, result):
+        """Set the CVE result of one host (e.g. kept from an earlier scan)."""
+        with self.lock:
+            self.results[minion] = result
+
+    def export(self):
+        with self.lock:
+            return dict((k, v) for k, v in self.results.items() if v.get("state") in FINISHED)
+
+    def progress(self):
+        with self.lock:
+            st = [r.get("state") for r in self.results.values()]
+        return (sum(1 for s in st if s in FINISHED), len(st))
+
+    def busy(self):
+        done, total = self.progress()
+        return done < total
+
+    def _worker(self):
+        while True:
+            gen, row, comp = self.q.get()
+            with self.lock:
+                if gen != self.generation:
+                    continue
+                cur = self.results.get(row["minion"])
+                if cur:
+                    cur["state"] = "running"
+            try:
+                matches, notes, ecos, failed = self.check_row(row, comp)
+                res = {"state": "incomplete" if failed else "done", "matches": matches, "notes": notes,
+                       "ecos": ecos, "checked": time.time()}
+            except Exception as e:  # pragma: no cover - protects the UI thread
+                res = {"state": "error", "matches": [], "notes": ["CVE check failed: %s" % e], "ecos": [],
+                   "checked": time.time()}
+            with self.lock:
+                if gen == self.generation:
+                    self.results[row["minion"]] = res
+
+    # --- Matching ---------------------------------------------------------------
+    def check_row(self, row, component):
+        cfg = self.cfg
+        notes = []
+        tasks = {}   # key -> (kind, params, [ctx])
+        host_ecos = ecosystems_for(row.get("os_id"), row.get("os_version_id"), row.get("os_like"), cfg)
+        all_ecos = []
+        inc_rel = cfg.get("include_related_packages")
+
+        def add(kind, params, ctx):
+            k = (kind,) + tuple(params)
+            if k not in tasks:
+                tasks[k] = (kind, params, [])
+            tasks[k][2].append(ctx)
+
+        if cfg.get("use_osv", True):
+            for f in row.get("findings") or []:
+                p = f.get("pkg")
+                cat = f.get("category")
+                if not p or cat not in ("package", "package_related", "container_exec"):
+                    continue
+                main = cat == "package" or (cat == "container_exec" and f.get("version"))
+                if not main and not inc_rel:
+                    continue
+                if p.get("os_id"):
+                    ecos = ecosystems_for(p["os_id"], p.get("os_version_id"), "", cfg)
+                    scope = "container:%s" % f.get("location")
+                    osdesc = "%s %s" % (p["os_id"], p.get("os_version_id", ""))
+                else:
+                    ecos = host_ecos
+                    scope = "host"
+                    osdesc = "%s %s" % (row.get("os_id"), row.get("os_version_id"))
+                if not ecos:
+                    n = "No OSV ecosystem configured for '%s' (config: ecosystems) - %s not checked" % (osdesc.strip(), p.get("name"))
+                    if n not in notes:
+                        notes.append(n)
+                    continue
+                for e in ecos:
+                    if e not in all_ecos:
+                        all_ecos.append(e)
+                names = []
+                for n in (p.get("name"), p.get("source")):
+                    if n and n not in names:
+                        names.append(n)
+                label = "%s:%s %s" % (p.get("mgr"), p.get("name"), p.get("evr"))
+                for eco in ecos:
+                    for n in names:
+                        add("osv", (eco, n, p.get("evr", "")),
+                            {"scope": scope, "package": label, "names": names, "installed": p.get("evr", "")})
+
+        # '*' (all packages): distribution packages only, they all go to OSV
+        # patterns (php*) have no CPE; their packages are checked via OSV
+        if cfg.get("use_nvd", True) and component != "*" and not any(c in component for c in "*?"):
+            cpe = cpe_for(component, cfg)
+            for v in row.get("versions") or []:
+                if _PKG_SRC_RE.search(v.get("sources", "")):
+                    continue   # distribution package -> OSV
+                if not cpe:
+                    n = ("No CPE mapping for '%s' - upstream version %s (%s) not checked (config: cpe)"
+                         % (component, v.get("version"), v.get("scope")))
+                    notes.append(n)
+                    continue
+                add("nvd", (cpe[0], cpe[1], v.get("version", "")),
+                    {"scope": v.get("scope", "host"), "package": "upstream %s %s" % (component, v.get("version")),
+                     "names": [], "installed": v.get("version", "")})
+                if "NVD" not in all_ecos:
+                    all_ecos.append("NVD")
+
+        def do(task):
+            kind, params, ctxs = task
+            try:
+                if kind == "osv":
+                    eco, name, ver = params
+                    vulns = self.osv.query(eco, name, ver)
+                    entries = []
+                    for v in vulns:
+                        entries.extend(osv_entries(v, eco, ctxs[0]["names"]))
+                    return task, entries, None
+                entries = self.nvd.by_cpe(*params)
+                return task, entries, None
+            except EcosystemUnknown as e:
+                return task, [], "OSV does not know the ecosystem '%s' (adjust config: ecosystems)" % e
+            except HttpError as e:
+                return task, None, "%s query failed: %s" % (kind.upper(), e)
+
+        # Many packages (e.g. component '*'): fetch the vuln IDs in batches
+        # instead of one request per package and ecosystem
+        osv_keys = [k[1:] for k in tasks if k[0] == "osv"]
+        if len(osv_keys) > 1:
+            self.osv.prefetch(osv_keys)
+
+        merged = {}
+        failed = 0
+        for task, entries, err in self.pool.map(do, list(tasks.values())):
+            if err and err not in notes:
+                notes.append(err)
+            if entries is None:         # query failed: the result is incomplete
+                failed += 1
+                continue
+            for ctx in task[2]:
+                for e in entries:
+                    k = (ctx["scope"], e["cve"])
+                    m = merged.get(k)
+                    if m is None:
+                        m = dict(e)
+                        m["scope"] = ctx["scope"]
+                        m["packages"] = []
+                        m["installed"] = ctx["installed"]
+                        m["advisories"] = list(e["advisories"])
+                        m["fixed"] = list(e["fixed"])
+                        m["ecos"] = [e["eco"]]
+                        merged[k] = m
+                    else:
+                        if SEV_RANK.get(e["severity"], 0) > SEV_RANK.get(m["severity"], 0):
+                            m["severity"] = e["severity"]
+                        if e.get("score") is not None and (m.get("score") is None or e["score"] > m["score"]):
+                            m["score"], m["vector"] = e["score"], e.get("vector", "")
+                        for a in e["advisories"]:
+                            if a not in m["advisories"]:
+                                m["advisories"].append(a)
+                        for fx in e["fixed"]:
+                            if fx not in m["fixed"]:
+                                m["fixed"].append(fx)
+                        if e["eco"] not in m["ecos"]:
+                            m["ecos"].append(e["eco"])
+                        # CVE-specific records (DEBIAN-CVE-..., UBUNTU-CVE-...) have the better description
+                        if e.get("details") and len(e["details"]) > len(m.get("details", "")):
+                            m["details"], m["summary"] = e["details"], e["summary"] or m["summary"]
+                    if ctx["package"] not in m["packages"]:
+                        m["packages"].append(ctx["package"])
+
+        matches = sorted(merged.values(),
+                         key=lambda m: (-SEV_RANK.get(m["severity"], 0), -(m.get("score") or 0), _vt(m["cve"])))
+        if failed:
+            notes.insert(0, "CVE check incomplete: %d of %d queries failed - 'c' checks again" % (failed, len(tasks)))
+        return matches, notes, all_ecos, failed

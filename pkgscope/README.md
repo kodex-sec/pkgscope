@@ -1,0 +1,385 @@
+# PkgScope - the console UI
+
+The UI of PkgScope (curses, Python 3.6+, standard library only). It collects
+every installed package of the hosts once (full scan) via Salt or ssh, lets
+you search in it (e.g. `php`, `*ssl*`, `nginx`) and matches the versions per
+distribution against known CVEs. For an overview see the
+[main README](../README.md).
+
+## How it works
+
+1. **Full scan** - Enter (or the first start) scans the target once: every
+   installed package of every host (rpm/dpkg, and rpm/dpkg/apk in running
+   containers). The result is saved in `results/` and loaded at the next
+   start, so the hosts are not scanned again.
+2. **Search** - the Pkg field (key `p`) only searches in the full scan, without
+   a new scan: `php` (php, php8.2-fpm, libphp ...), `php*` (starts with php),
+   `*php*` (contains php), `pyth?n` (one character). The table shows the
+   hosts with matching packages or containers (PACKAGES: the matching
+   packages), the tabs only their packages, containers and CVEs. Empty or
+   `*` shows everything.
+3. **Rescan** - `R`/`F5` scans the target again (full scan), `r` only the selected host.
+4. **Deep search** - searches for the Pkg name itself, also in files,
+   processes, systemd units and container ENV/layers (software that is not a
+   package, e.g. in /opt). `F6` searches only the selected host: the result
+   is shown in tab 4 (files/processes), the full scan stays in the table.
+   `F7` does the same on all hosts of the target. The last deep search of
+   every host is saved (`results/deep-searches.json`) and shown again at the
+   next start, until a new full scan (`R`) or rescan (`r`) of the host
+   returns - then it is removed (a host that does not respond keeps it).
+   Software found this way is not covered by the CVE check.
+5. **Export** - `E` writes the package list (as in tabs 2 and 3), `e` the CVEs.
+
+```
+ PkgScope   Pkg: python3            Target: *            CVE Filter:
+ Salt done: 38/40 hosts in 2:41  |  CVE check 38/38 done  |  Distro: All
+ HOST          OS                      STATUS   VERSIONS                  CVEs  (C/H/M/L)
+ web01         Rocky Linux 9.4         FOUND    3.9.18, 3.11.7             12  H9 M3
+ web02         Debian GNU/Linux 12     FOUND    3.11.2                      4  H1 M3
+ app01         Ubuntu 22.04.4 LTS      FOUND    3.10.12, 3.12.8 [container] 7  C1 H2 M4
+── 1 CVEs ─ 2 Host packages ─ 3 Findings ─ 4 Notes ──────────────────────────────
+ SEVERITY  CVSS  CVE              FIXED IN                SCOPE / PACKAGE   SUMMARY
+ HIGH       8.1  CVE-2025-13837   3.12.13-2.el10_2        rpm:python3       Important: ...
+```
+
+## Requirements
+
+- Salt master with the `salt` CLI. pkgscope must run with Salt permissions,
+  usually as root.
+- `pkgscope-check.sh` in the Salt file server at
+  `salt://pkgscope/pkgscope-check.sh`
+  (`cp -r salt/pkgscope /srv/salt/`).
+- Python 3.6 or newer, standard library only. The system Python
+  (RHEL/Rocky 8: 3.6) or Salt's Python (`/opt/saltstack/salt/bin/python3`)
+  is enough.
+- For CVE matching, HTTPS access to `api.osv.dev` and optionally
+  `services.nvd.nist.gov`, directly or via a proxy.
+
+## Running
+
+```bash
+cd pkgscope/pkgscope
+./pkgscope.py                          # interactive (loads the saved full scan)
+./pkgscope.py python3                  # full scan of '*' (or the saved one), search python3
+./pkgscope.py 'php*' -t 'pod*'         # search php* on the pod* hosts
+./pkgscope.py --rescan                 # new full scan even if one is saved
+./pkgscope.py php -t 'G@os_family:RedHat' --batch 20
+./pkgscope.py openssl --check-args='--no-exec'
+./pkgscope.py '*' -t 'L@web01,web02'   # all installed packages on two minions
+```
+
+Values for `--check-args` that start with `-` need the `=` form
+(`--check-args='--deep'`), otherwise they are read as a pkgscope option.
+
+### The full scan (`*`)
+
+The full scan collects **every installed distribution package**: rpm/dpkg
+on the host and rpm/dpkg/apk in running containers. It is the basis of the
+search. Quote patterns in the shell (`'*'`, `'php*'`).
+
+- Files, processes, systemd units, images and stopped containers are
+  skipped in this mode, because only packages have a version that can be
+  matched reliably.
+- CVE matching uses OSV only (no NVD). The package versions are queried in
+  batches (`/v1/querybatch`, up to 1000 queries per request), and the
+  answers are cached, so hosts with the same packages cost almost nothing.
+- The table shows the number of packages instead of versions. The CVE tab
+  shows one row per affected package and installed version, with the
+  number of CVEs, the highest severity, the update that fixes all of them
+  and the CVE IDs (several subpackages of one source, e.g. the kernel, as
+  `kernel (+4)`). For packages in containers the package cell names the
+  container (`curl [nginx-1]`) and an extra IMAGE column shows its image
+  (only when containers are affected; long registry names are shortened
+  at the front, the CVE detail shows the full name). Enter expands the
+  row into the single CVEs. The
+  containers/images tab lists every container of the host with its image
+  (with component `*`: number of packages and CVEs; with a single
+  component: what matched - name/image, ENV, files, package), the
+  matching images and container definitions (compose files, Quadlets), and
+  below one section per container (image, container OS) with its packages.
+  The host packages tab lists only the packages of the host OS. Both list
+  the packages with their number of CVEs, highest severity and the version
+  that fixes all of them ("update to"). Containers with the same image and
+  identical packages are shown once; the others refer to it.
+- **Several kernels installed:** every installed version gets its own row
+  and its own CVE count. The running kernel (`uname -r`, sent by check
+  script 1.3.0 and later - rescan older results) is marked `(running)`;
+  kernels that are not running are dimmed and marked `(not running)`: their
+  CVEs only matter after a reboot into them, removing old kernels clears
+  them. The CVE tab says how many CVEs only affect such kernels.
+- **Hidden data:** the status line names hosts hidden by `v` and `d`
+  (`hidden: 2 by v (vulnerable only)`), the CVE tab the number of CVEs below
+  the severity setting.
+- A host with a few thousand packages returns roughly 0.5 MB via Salt. Salt
+  trims returns above `max_event_size` on the master (default 1 MB). For
+  hosts with very many packages or containers, raise it in
+  `/etc/salt/master`, e.g. `max_event_size: 4194304`.
+
+### Selecting hosts
+
+`T` (or `F3`) opens a list of all hosts (Salt: `salt --preview-target '*'`, ssh: the hosts file).
+Type to filter, Space toggles a host, Ctrl-A selects or deselects all
+visible ones, Enter applies the selection as target, e.g.
+`L@web01,web02` (all hosts selected = `*`). The list preselects the
+hosts of the current target.
+
+### Without a Salt master
+
+At the first start PkgScope uses Salt if the `salt` command is available;
+otherwise it asks how to run the checks:
+
+```
+No Salt master found: 'salt' is not available.
+
+How should the checks run? (saved - later changed in the settings, key S)
+  1) ssh   - run on 3 hosts from /opt/pkgscope/hosts.csv (web01, web02, db01)
+  2) local - this host only (admin01)
+  3) fake  - fake-salt: Salt code path with this host as minion (test)
+  q) quit
+Choice [1]:
+```
+
+The choice is saved in `~/.config/pkgscope/config.json` and used at every
+later start; it is changed on the settings page (`S`, "Connection").
+`--backend ssh|local|fake` sets it for one run only.
+
+**SSH:** pkgscope copies `pkgscope-check.sh` to each host via ssh, runs it
+there as root and removes it again (10 hosts in parallel, `ssh_parallel`).
+The hosts come from a CSV file; pkgscope uses the first one it finds:
+`--hosts FILE` or `ssh_hosts_file` in the config, `hosts.csv` in the
+current directory, next to `pkgscope.py`, in `~/.config/pkgscope/`, in the
+repository root, in `~/.config/compscan/` (former name). `hosts.csv` is ignored by git everywhere in the
+repository; see `hosts.csv.example`. If none is found, the start menu lists
+the searched paths.
+
+```
+host
+web01.example.com
+web02.example.com
+db01.example.com
+```
+
+Optional columns `user` and `port` (header `host,user,port`, separator `,`
+or `;`). Requirements on the target hosts:
+
+- ssh login without a password prompt (key or agent): pkgscope runs ssh
+  with `BatchMode=yes`. The host key must already be known
+  (`ssh-keyscan host >> ~/.ssh/known_hosts` or one manual login).
+- root: either log in as root (`user` column) or the user needs sudo
+  without a password (`sudo -n`).
+- bash; CVE matching still runs on the machine where pkgscope runs.
+
+Targets with ssh: `*`, globs such as `web*` and lists `L@host1,host2` (also
+from the minion picker `T`). Grain targets such as `G@os_family:Debian`
+need Salt.
+
+### Unit tests
+
+The data logic (`ps_data.py`: counting per package version, CVE tab rows,
+running kernel, containers) has tests with made-up data:
+
+```bash
+python3 -m unittest discover -s test      # from the repository root
+```
+
+### Testing without Salt
+
+```bash
+sudo ./pkgscope.py python3 --backend local
+```
+
+`local` runs `../salt/pkgscope/pkgscope-check.sh` directly on this
+host. The UI and CVE matching are identical to Salt operation.
+
+### Testing with fake-salt
+
+`test/fake-salt` replaces the `salt` CLI. pkgscope then runs through the
+Salt backend, with the minion preview, live results per minion and
+detection of minions that do not respond, but without a Salt master. The
+check script runs once locally, and every fake minion returns that result.
+
+From the repository root:
+
+```bash
+sudo ./pkgscope/pkgscope.py python3 --salt-cmd "$PWD/test/fake-salt"
+
+# several minions, db01 does not respond, target web*
+sudo env FAKE_SALT_MINIONS=web01,web02,db01 FAKE_SALT_SILENT=db01 \
+    ./pkgscope/pkgscope.py python3 --salt-cmd "$PWD/test/fake-salt" -t 'web*'
+```
+
+| Variable | Meaning |
+|---|---|
+| `FAKE_SALT_MINIONS` | minion IDs, comma-separated (default: short host name) |
+| `FAKE_SALT_DELAY` | seconds between two returns (default: 0.5) |
+| `FAKE_SALT_SILENT` | minion IDs that never respond |
+
+Glob targets (`*`, `web*`) and list targets (`L@web01,web02`, e.g. from the
+minion picker) are evaluated. Other compound targets such as
+`G@os_family:Debian` match all fake minions, because there are no grains.
+Instead of `--salt-cmd` you can also set `"salt_cmd": ["/path/to/test/fake-salt"]`
+in the configuration.
+
+## Progress
+
+While a search runs, a highlighted line above the key list shows what is
+being done right now, and disappears when the search is finished. Over ssh
+and locally that is each host with its current step, e.g.
+`Scanning   web01: host packages · db01: container podman:nginx-1 +3`
+(`connecting`, `host packages`, `containers`, each container, `writing
+result`; the check script reports its steps with `--progress`). Salt only
+returns a host's result at the end, so there the line lists the hosts
+without a result yet (`Waiting for result   web02 · db01`).
+
+The UI says "host" for both backends; with Salt a host is a minion.
+
+## Keys
+
+| Key | Function |
+|---|---|
+| `p` `t` `f` | enter Pkg / target / CVE filter (`F2` also enters Pkg). All three start with `*` (= everything); the first character typed replaces it. Pkg: a name (`php`), a pattern (`php*` = starts with php, `*php*` = contains php, `pyth?n` = one character; the whole package/program name must match) or `*` alone for all packages. Target: globs (`pod*`, `web?1`), several separated by comma or space (`web*,db01`), `L@a,b`; with Salt also compound targets |
+| `f` CVE filter | shows only the hosts with a CVE whose ID or advisory ID contains the text - e.g. `CVE-2026-1234`, `2026-1234`, `RHSA-2026:`, `DSA-5` - and everywhere only these CVEs: the CVE counts in the host table and all tabs below (at any severity; in the packages tab `v` hides the unaffected packages). With a Pkg search only its CVEs count. Patterns match the whole ID (`CVE-2026-*`, `CVE-2026-1185?`); `*` or empty = no filter. No new scan. The status line shows `CVE filter 'x': n of m hosts` |
+| `T` / `F3` | select hosts from a list, applied as `L@…` target |
+| arrows, PgUp/PgDn | select host or CVE |
+| Tab / Shift-Tab | next / previous field: component → target → filter → host table → detail tabs 1–5 → component |
+| `1`–`5`, ← → | tabs: CVEs, host packages, containers/images (with their packages), files/processes (deep search, F6/F7), notes (`1`–`5` also moves the focus into the tab) |
+| Enter / Space | CVE tab: expand/collapse a package row into its CVEs; Enter on a CVE: detail view (fix version, advisory, CVSS, description, links); Enter on a package in tabs 2 and 3: package info (manager, version, source package, container/image/OS, update to, its CVEs) from the scan |
+| `/` `n` `N` | in the details (all tabs; `/` also from the host table): search, next/previous match; empty search repeats the last one; CVE IDs of collapsed rows are found too |
+| `gg` / `G` | first / last row, in the host table and in the details |
+| `d` | filter by distribution: All, RHEL/Rocky/Alma, Debian, Ubuntu, SUSE, Other |
+| `D` | distribution overview: hosts, vulnerable hosts, CVEs, queried ecosystems |
+| `s` | minimum severity (default: critical only, config `min_severity`) |
+| `v` | vulnerable only: hides hosts without CVEs and, in the host packages and containers tabs, unaffected packages (default: off - all hosts and packages are shown; config `only_vulnerable`) |
+| `o` | sort order of the host table (host, CVEs, version, OS); with the focus in the CVE tab its order: CVSS (highest first, default), package name, number of CVEs, severity |
+| `c` / `C` | restart CVE matching / with an emptied cache |
+| `e` | export the CVEs of the shown hosts as CSV (one line per host and CVE) |
+| `E` | export the packages of the shown hosts as CSV, as in tabs 2 and 3 (search, filter and `v` apply): host, os, scope, container, image, manager, package, version, source package, CVEs, top severity, update to |
+| Enter (in Pkg/target) | Pkg: search in the full scan of the target (no new scan); target: load its saved full scan, or scan it once |
+| `F6` | deep search for the Pkg name on the selected host only (files, processes, systemd units, container ENV/layers) - shown in tab 4, the full scan stays |
+| `F7` | deep search for the Pkg name on all hosts of the target - shown in tab 4 of every host, the full scan stays; the last deep search of each host is saved |
+| `R` / `F5` | new full scan of the target (replaces the saved result) |
+| `S` | settings page, saved in `~/.config/pkgscope/config.json` - **Connection**: salt, ssh, local or fake, hosts file, Salt command, check script in the Salt file server, ssh command with options (chosen at the first start, changed here); **Containers**: check containers, look into them (exec), rootless containers of the users; **Deep search**: call found programs with `--version`, search image layers, file search on/off, whole file system, which directories (defaults can be switched off, own paths added), network file systems (NFS, CIFS, sshfs) on/off; **Limits**: timeout per host, per command, of the file search, ssh hosts in parallel, Salt batch size; **Display**: severity, vulnerable only, sort order, sort order of the CVE tab, target at start, how long messages stay above the key list (default 5 s) - applied at once; **CVE check**: automatically after a scan on/off; **CVE sources**: OSV on/off, OSV API URL, NVD on/off, NVD API URL, NVD API key, proxy, timeout per query, cache hours (from the next start; the URLs are the only internet addresses pkgscope contacts); **Storage**: scan results and CVE cache directories. Options given on the command line (`--backend`, `--no-cve` ...) apply to that run only and are not saved from this page. Space/Enter changes a line, `s` saves, `r` resets everything to the defaults |
+| `l` | load the saved result for component and target |
+| `r` | rescan only the selected host; the other hosts keep their results, the result file is updated |
+| `Esc` / `x` | cancel the running scan or rescan: the scan processes and everything they started are stopped, hosts already finished keep their results (a cancelled rescan keeps the previous result). Without a running scan, `Esc` leaves an input field or returns to the host table |
+| `i` | info: Salt command, stderr, configuration |
+| `?` | help |
+| `q` | quit |
+
+Results are saved after every complete scan (and after `r`) in `results/`
+in the program directory, one file per component and target (e.g.
+`results/ALL-PACKAGES___~df58248c.json`; targets with `*`, `?`, `,` get a
+short hash so that `pod*` and `pod?` never share a file). They are never
+deleted automatically; the next scan of the same component and target
+replaces the file. At start and with Enter, pkgscope loads such a result
+instead of scanning again - `R` or `F5` (or `--rescan` on the command line)
+starts a new scan. Another directory can be set with `results_dir` in the
+configuration; if the program directory is not writable,
+`~/.cache/pkgscope/results/` is used (results of older versions are read
+from there as well). `results/` and `cache/` are in `.gitignore`.
+
+The files hold the software inventory of the hosts, so they are written
+readable by the owner only (files 0600, directory 0700); the same applies to
+`~/.config/pkgscope/config.json` (NVD API key, proxy). CVE descriptions are
+stored once per distinct text, not with every host.
+
+### Reliability
+
+- **Unreachable hosts keep their data.** If a host fails in a scan (ssh
+  error, timeout, no Salt return), its last good packages and CVEs stay,
+  marked `STALE` with the error and the date of the data; `r` tries again.
+- **Incomplete CVE checks are never shown as clean.** If OSV/NVD queries
+  fail (network, proxy, rate limit), the host shows `incomplete` (or the
+  found CVEs with `+?`) instead of `none`, the CVE tab says so, and the
+  check is repeated at the next load or with `c`.
+- **Old CVE data is refreshed on load.** CVE results older than
+  `cache_ttl_hours` (24 h) are matched again when a result is loaded - the
+  packages stay, no host is scanned - and saved.
+- A scan never hangs on an internal error: it ends with state `error` and
+  the message. Over ssh the temporary copy of the check script is removed
+  on every exit, also after a timeout or a cancel.
+
+## How CVE matching works
+
+| What | Source | Compared |
+|---|---|---|
+| Distribution packages on the host (rpm/dpkg) | [OSV.dev](https://osv.dev) | full package version incl. release, e.g. `3.12.5-1.el10`, using rpm or dpkg rules |
+| Distribution packages in containers (rpm/dpkg/apk) | OSV.dev, ecosystem from the container's `/etc/os-release` | as above |
+| Upstream versions without a package (image `python:3.12`, `/usr/local`) | NVD via CPE | upstream version, e.g. `3.11.4` |
+
+Because the full package version is compared, **backported fixes** are
+correctly treated as fixed. "Fixed in" shows the package version named in
+the advisory.
+
+Ecosystems queried per distribution (configurable):
+
+| Distribution | OSV ecosystems |
+|---|---|
+| RHEL 8/9 | `Red Hat:enterprise_linux:<major>::baseos/appstream/crb` |
+| RHEL 10 | `Red Hat:enterprise_linux:10.0` … `10.<minor>` |
+| Rocky / Alma | `Rocky Linux:<major>` or `AlmaLinux:<major>`, **plus** Red Hat (the Rocky data in OSV has gaps, the packages have the same versions as RHEL) |
+| Debian | `Debian:<major>` (source packages) |
+| Ubuntu | `Ubuntu:<version>:LTS` or `Ubuntu:<version>` (source packages) |
+| SLES | `SUSE:Linux Enterprise Server …` plus modules (Basesystem, Web and Scripting, Python 3, …) |
+| openSUSE | `openSUSE:Leap <version>`, `openSUSE:Tumbleweed` |
+
+Both the binary and the source package name are queried, e.g. `python3`
+and `python3.12`.
+
+### What data leaves the network
+
+Only **ecosystem, package name and version** are sent to OSV or NVD, e.g.
+`Rocky Linux:10 / python3.12 / 3.12.5-1.el10`. Host names, IP addresses and
+paths are not transmitted. Responses are cached for 24 h in
+`cache/vuln/` in the program directory, next to `results/` (setting
+`cache_dir`; if the program directory is not writable:
+`~/.cache/pkgscope/vuln/`).
+
+## Configuration
+
+```bash
+./pkgscope.py --write-config ~/.config/pkgscope/config.json
+```
+
+Loaded in this order: `/etc/pkgscope.json`,
+`~/.config/pkgscope/config.json` and `--config FILE`. Important keys:
+
+| Key | Meaning |
+|---|---|
+| `backend` | `salt` (default), `ssh`, `local`, `fake` (also via `--backend`) |
+| `salt_cmd` | e.g. `["sudo", "salt"]` (also via `--salt-cmd`) |
+| `ssh_hosts_file`, `ssh_cmd`, `ssh_parallel` | hosts CSV (also `--hosts`), ssh command with options, hosts in parallel |
+| `script_src` | path of the check script in the Salt file server |
+| `timeout`, `batch`, `check_args` | Salt timeout, batch size, arguments for `pkgscope-check.sh` |
+| `scan_containers`, `container_exec`, `rootless`, `bin_version`, `image_layers`, `include_remote`, `cmd_timeout`, `find_timeout`, `sort`, `cve_sort` | settings page `S`: containers, deep search, limits, sort orders at start (passed to the script as `--no-containers`, `--no-exec`, `--no-rootless`, `--no-version`, `--no-layers`, `--include-remote`, `--cmd-timeout`, `--find-timeout`) |
+| `file_search`, `deep_search`, `search_paths`, `search_paths_extra` | file search on the hosts (settings page `S`): on/off, whole file system, searched directories (`~/x` = x in every home directory), own paths. Passed to the script as `--no-files` / `--deep` / `--paths a:b:c` |
+| `results_dir` | where scan results are kept (default: `results/` in the program directory) |
+| `cache_dir` | CVE answer cache (empty = `cache/` in the program directory, fallback `~/.cache/pkgscope`) |
+| `auto_cve`, `http_timeout` | CVE check automatically after a scan (default `true`), timeout per CVE query in seconds (default 30) |
+| `proxy` | e.g. `http://proxy.example.local:3128` (otherwise `HTTPS_PROXY`) |
+| `nvd_api_key` | [NVD API key](https://nvd.nist.gov/developers/request-an-api-key); without a key max. 5 requests per 30 s |
+| `use_nvd`, `use_osv` | sources on/off |
+| `osv_url`, `nvd_url` | API addresses (settings page `S`), default `https://api.osv.dev/v1` and `https://services.nvd.nist.gov/rest/json/cves/2.0` - e.g. for an internal mirror |
+| `min_severity` | initial severity filter: `UNKNOWN` (= all), `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` (default) |
+| `only_vulnerable` | start with "vulnerable only" (key `v`): hide hosts without CVEs and unaffected packages (default `false`) |
+| `include_related_packages` | also check packages such as `python3-requests` |
+| `ecosystems` | distribution → OSV ecosystem(s); key `rhel:10` takes precedence over `rhel` |
+| `cpe` | component → `vendor:product` for the NVD (e.g. `"nginx": "f5:nginx"`) |
+
+## Limitations
+
+- **Coverage:** OSV only contains what the distributions publish.
+  CentOS Stream and Oracle Linux are checked approximately via the Red Hat
+  data.
+- **NVD:** For upstream versions, the NVD mapping via CPE is coarser than
+  matching against distro advisories. Without an API key it is also slow.
+- **Containers:** only the packages inside running containers are checked.
+  Stopped containers are listed in tab 3 with image and status but not
+  checked (nothing is read from them and nothing is started; check script
+  1.4.0 and later). If a running container has the same image, the hint
+  says so - its CVEs apply to the stopped one as well. Images without a
+  container are not checked.
+- **Software outside packages** (pip venvs, `/opt`, `/usr/local` ...) is
+  found by the deep search (tab 4) but not checked for CVEs.
+- **No internet:** Without internet or a proxy on the master, the "Notes"
+  tab shows an error message. The version overview still works.

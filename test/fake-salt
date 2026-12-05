@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""fake-salt - minimal stand-in for the `salt` CLI, to test pkgscope without a
+Salt master.
+
+Implements only the two calls pkgscope makes:
+
+    salt --preview-target --out=json [-C] TARGET
+    salt [-C] TARGET [--batch-size N] -t SEC --out=json --out-indent=-1 \\
+         cmd.script salt://pkgscope/pkgscope-check.sh args='...' timeout=SEC
+
+cmd.script runs the script from this repository on the local host
+(salt://X -> <repo>/salt/X) and prints one JSON object per minion, the way
+Salt does without --static. The script runs only once; every fake minion
+returns the result of this host.
+
+Environment:
+    FAKE_SALT_MINIONS   comma-separated minion IDs (default: short host name)
+    FAKE_SALT_DELAY     seconds between two minion returns (default: 0.5)
+    FAKE_SALT_SILENT    comma-separated minion IDs that never return
+                        (tests the "minion did not respond" path)
+
+Usage (from the repository root):
+    sudo ./pkgscope/pkgscope.py python3 --salt-cmd "$PWD/test/fake-salt"
+    sudo env FAKE_SALT_MINIONS=web01,web02,db01 FAKE_SALT_SILENT=db01 \\
+        ./pkgscope/pkgscope.py python3 --salt-cmd "$PWD/test/fake-salt" -t 'web*'
+
+Run it as root (sudo), as Salt would, otherwise pkgscope-check.sh reports
+incomplete results.
+"""
+import fnmatch
+import json
+import os
+import shlex
+import socket
+import subprocess
+import sys
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def env_list(name, default=None):
+    val = os.environ.get(name, "")
+    items = [x.strip() for x in val.split(",") if x.strip()]
+    return items or (default or [])
+
+
+def parse_args(argv):
+    opts = {"preview": False, "compound": False, "list": False, "timeout": None, "positional": []}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--preview-target":
+            opts["preview"] = True
+        elif a in ("-C", "--compound"):
+            opts["compound"] = True
+        elif a in ("-L", "--list"):
+            opts["list"] = True
+        elif a in ("-t", "--timeout", "-b", "--batch-size", "--batch"):
+            i += 1                      # option with a value
+            if a in ("-t", "--timeout") and i < len(argv):
+                opts["timeout"] = argv[i]
+        elif a.startswith("--timeout="):
+            opts["timeout"] = a.split("=", 1)[1]
+        elif a.startswith("-"):
+            pass                        # --out=json, --out-indent=-1, ... are ignored
+        else:
+            opts["positional"].append(a)
+        i += 1
+    return opts
+
+
+def match_minions(target, compound, minions, is_list=False):
+    if is_list:
+        wanted = set(target.split(","))
+        return [m for m in minions if m in wanted]
+    words = target.split()
+    if compound and len(words) > 1 and all(w == "or" for w in words[1::2]) \
+            and not any("@" in w for w in words[0::2]):
+        # globs joined with "or" (pkgscope: target "pod*,srv*")
+        return [m for m in minions if any(fnmatch.fnmatchcase(m, w) for w in words[0::2])]
+    if compound and target.startswith("L@") and " " not in target:
+        # list target, e.g. from the minion picker: L@web01,web02
+        wanted = set(target[2:].split(","))
+        return [m for m in minions if m in wanted]
+    if compound:
+        # Other compound matchers (G@os_family:..., and/or/not) cannot be
+        # evaluated without grains: every fake minion matches.
+        sys.stderr.write("fake-salt: compound target '%s' -> matching all fake minions\n" % target)
+        return list(minions)
+    return [m for m in minions if fnmatch.fnmatchcase(m, target)]
+
+
+def script_path(src):
+    if src.startswith("salt://"):
+        return os.path.join(REPO, "salt", src[len("salt://"):])
+    return src
+
+
+def run_script(path, args, timeout):
+    if not os.path.isfile(path):
+        return {"pid": 0, "retcode": 1, "stdout": "",
+                "stderr": "fake-salt: script not found: %s" % path}
+    p = subprocess.Popen(["bash", path] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out, err = p.communicate()
+        err += b"\nfake-salt: script timed out after %ds" % timeout
+    return {"pid": p.pid, "retcode": p.returncode,
+            "stdout": out.decode("utf-8", "replace"), "stderr": err.decode("utf-8", "replace")}
+
+
+def main(argv):
+    opts = parse_args(argv)
+    pos = opts["positional"]
+    if not pos:
+        sys.stderr.write("fake-salt: no target given\n")
+        return 1
+
+    minions = env_list("FAKE_SALT_MINIONS", [socket.gethostname().split(".")[0]])
+    matched = match_minions(pos[0], opts["compound"], minions, opts["list"])
+
+    if opts["preview"]:
+        print(json.dumps(matched))
+        return 0
+
+    if not matched:
+        print("No minions matched the target. No command was sent, no jid was assigned.")
+        print("ERROR: No return received")
+        return 2
+
+    if len(pos) < 3 or pos[1] != "cmd.script":
+        sys.stderr.write("fake-salt: only 'cmd.script <source> [args=...] [timeout=...]' is supported\n")
+        return 1
+
+    kwargs = {}
+    for kv in pos[3:]:
+        if "=" in kv:
+            k, v = kv.split("=", 1)
+            kwargs[k] = v
+    timeout = int(kwargs.get("timeout") or opts["timeout"] or 900)
+    script_args = shlex.split(kwargs.get("args", ""))
+
+    ret = run_script(script_path(pos[2]), script_args, timeout)
+
+    silent = set(env_list("FAKE_SALT_SILENT"))
+    delay = float(os.environ.get("FAKE_SALT_DELAY", "0.5"))
+    first = True
+    for m in matched:
+        if m in silent:
+            continue
+        if not first and delay > 0:
+            time.sleep(delay)
+        first = False
+        sys.stdout.write(json.dumps({m: ret}) + "\n")
+        sys.stdout.flush()
+    # Like Salt: exit code 1 if at least one minion did not respond
+    return 1 if silent & set(matched) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

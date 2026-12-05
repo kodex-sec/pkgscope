@@ -1,0 +1,9 @@
+# Hosts for PkgScope without a Salt master (connection "ssh").
+# Copy to hosts.csv (current directory or repository root) or to
+# ~/.config/pkgscope/hosts.csv.
+# Column 'host' is required; 'user' and 'port' are optional.
+# Separator ',' or ';'. Lines starting with # are ignored.
+host,user,port
+web01.example.com,,
+web02.example.com,root,
+db01.example.com,admin,2222
