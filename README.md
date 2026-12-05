@@ -12,7 +12,7 @@ advisories of each distribution, so backported fixes are taken into account.
 It runs through **Salt** or plain **ssh**; nothing is installed on the
 servers, and the servers need no internet access.
 
-![PkgScope: three hosts with their CVE counts; the CVE tab of db01 shows its packages with the update that fixes them, older kernels that are not running dimmed](docs/screenshot.png)
+![PkgScope: three hosts with their CVE counts; the CVE tab of db01 shows its packages with the update that fixes them, older kernels that are not running dimmed](docs/screenshot1.png)
 
 ## Features
 
@@ -26,7 +26,9 @@ servers, and the servers need no internet access.
   [NVD](https://nvd.nist.gov) for software that is not a package.
 - **Containers** - running Docker/Podman/nerdctl containers, rootless ones
   too, with image and container OS; images without a shell are read via
-  `cp`.
+  `cp`. Stopped containers are listed (not checked, nothing is started).
+- **Kernels** - with several kernels installed, the running one is marked
+  and CVEs that only affect kernels that are not running are dimmed.
 - **CVE filter** - which hosts are affected by a CVE or advisory
   (`CVE-2026-1234`, `RHSA-2026:`, `CVE-2026-*`).
 - **Deep search** for software that is not a package: files, programs,
@@ -37,6 +39,21 @@ servers, and the servers need no internet access.
 - **Exports** - CSV of the packages or of the CVEs.
 - **Settings page** (`S`) for the connection, what is scanned, limits,
   display and CVE sources.
+
+## Screenshots
+
+The packages of a host with their CVEs and the update that fixes them -
+older kernels that are not running are dimmed:
+
+![Host packages tab: kernel, kernel-core and further packages per installed version with CVE count, top severity and the update that fixes all; kernels that are not running dimmed](docs/screenshot2.png)
+
+Containers of a host with image and container OS, stopped containers
+listed separately:
+
+![Containers tab: three running containers with image, package count and container OS, below two stopped containers with their status](docs/screenshot3.png)
+
+The screenshots show an anonymized scan: host, container and image names
+are made up, packages and CVEs are real.
 
 Supported servers: RHEL, Rocky, Alma, CentOS, Debian, Ubuntu, SLES,
 openSUSE (bash, rpm or dpkg). The UI runs on Linux or macOS with Python 3.6
