@@ -4,3 +4,4 @@ __pycache__/
 hosts.csv
 results/
 cache/
+.DS_Store

@@ -12,17 +12,7 @@ advisories of each distribution, so backported fixes are taken into account.
 It runs through **Salt** or plain **ssh**; nothing is installed on the
 servers, and the servers need no internet access.
 
-```
- PkgScope   Pkg: openssl            Target: web*                 CVE Filter: *
- loaded: * / web* from 2026-12-03 11:19  |  Severity: critical only  |  Packages 'openssl': 2 of 3 hosts
- HOST    OS                          STATUS  PACKAGES                                              CVEs  (C/H/M/L)
- web01   Rocky Linux 9.6             FOUND   4 packages: openssl 1:3.5.1-3.el9, openssl-libs ...     2  C2
- web02   Debian GNU/Linux 13 (trixie) FOUND  3 packages: openssl 3.5.1-1, libssl3t64 3.5.1-1 ...     1  C1
-── 1 CVEs ─ 2 Host packages ─ 3 Containers/images ─ 4 Files/processes ─ 5 Notes ───────────────────
-   SEVERITY  CVSS  CVEs  PACKAGE          INSTALLED          UPDATE TO (fixes all)  CVE IDS
- ▸ CRITICAL   9.8     2  openssl (+1)     1:3.5.1-3.el9      1:3.5.1-5.el9          CVE-2026-...
- p:Pkg t:Target T:Hosts r:Rescan host R:Full scan f:CVE filter d:Distro s:Sev v:Vulnerable ...
-```
+![PkgScope: three hosts with their CVE counts; the CVE tab of db01 shows its packages with the update that fixes them, older kernels that are not running dimmed](docs/screenshot.png)
 
 ## Features
 
