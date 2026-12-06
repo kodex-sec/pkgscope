@@ -51,8 +51,8 @@ DISTROS = [
 KNOWN_OS = RHEL_FAMILY | SUSE_FAMILY | {"debian", "ubuntu"}
 MIN_SEV = [("all", "UNKNOWN"), ("low+", "LOW"), ("medium+", "MEDIUM"),
            ("high+", "HIGH"), ("critical only", "CRITICAL")]
-SORTS = ["Host", "CVEs", "Packages", "OS"]
-SORT_ALIASES = {"Version": "Packages"}                # saved by older versions
+SORTS = ["Target", "CVEs", "Packages", "OS"]
+SORT_ALIASES = {"Version": "Packages", "Host": "Target"}   # saved by older versions
 CVE_SORTS = ["CVSS", "Package", "CVEs", "Severity"]   # CVE tab (o with the focus in the tab)
 TABS = ["CVEs", "Host packages", "Containers/images", "Files/processes", "Notes"]
 NAME_RE = re.compile(r"^(\*|(?=.*[A-Za-z0-9])[A-Za-z0-9._+*?-]+)$")   # '*' = all installed
@@ -133,7 +133,7 @@ View
                   CVE detail (Enter) shows both
   v               vulnerable only on/off: hides hosts without CVEs and
                   unaffected packages (default: off = everything is shown)
-  o               sort order of the host table (host, CVEs, packages, OS); with
+  o               sort order of the host table (target, CVEs, packages, OS); with
                   the focus in the CVE tab: its order (CVSS - highest first,
                   package name, number of CVEs, severity)
   D               distribution overview (ecosystems, vulnerable hosts)
