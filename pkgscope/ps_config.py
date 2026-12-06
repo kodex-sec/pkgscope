@@ -36,6 +36,7 @@ DEFAULTS = {
     # --- CVE matching -------------------------------------------------------
     "auto_cve": True,                       # start CVE matching automatically for each returning minion
     "min_severity": "HIGH",                 # initial severity filter: UNKNOWN (= all), LOW, MEDIUM, HIGH, CRITICAL
+    "severity_source": "cvss",              # severity from: cvss (score) or distro (the distribution's rating)
     "only_vulnerable": False,               # True = start with "vulnerable only" (key v): hosts
                                             # without CVEs and unaffected packages hidden
     "include_related_packages": False,      # also check python3-requests and similar

@@ -12,7 +12,7 @@ Terms:
 
 import re
 
-from ps_vulndb import SEV_RANK, _vt
+from ps_vulndb import SEV_RANK, _vt, score_to_sev
 
 
 # --- Packages ---------------------------------------------------------------------
@@ -311,3 +311,35 @@ def osv_affected(record):
         fixed = [ev["fixed"] for r in a.get("ranges") or [] for ev in r.get("events") or [] if ev.get("fixed")]
         out.append((eco, name, max(fixed, key=_vt) if fixed else None))
     return out
+
+
+# --- Severity: one source for labels, colours, counts and the filter -------------
+
+SEVERITY_SOURCES = ("cvss", "distro")
+
+
+def effective_severity(m, source="cvss"):
+    """Shown severity of a CVE match.
+    cvss:   from the CVSS score (9.0+ CRITICAL, 7.0+ HIGH, 4.0+ MEDIUM, LOW);
+            without a score the distribution's rating.
+    distro: the rating of the distribution's security team (Debian urgency,
+            Ubuntu priority, Red Hat impact ...); without one from the score.
+    Matches of older results have no 'severity_distro': their 'severity'
+    was the distribution's rating (or derived from the score)."""
+    distro = m["severity_distro"] if "severity_distro" in m else m.get("severity")
+    score = m.get("score")
+    if source == "distro":
+        return distro or score_to_sev(score)
+    if score is not None:
+        return score_to_sev(score)
+    return distro or "UNKNOWN"
+
+
+def apply_severity(results, source="cvss"):
+    """Set 'severity' of all matches of CVE results ({minion: result}) from
+    the chosen source; the distribution's rating is kept in 'severity_distro'."""
+    for res in (results or {}).values():
+        for m in (res or {}).get("matches") or []:
+            if "severity_distro" not in m:
+                m["severity_distro"] = m.get("severity")
+            m["severity"] = effective_severity(m, source)

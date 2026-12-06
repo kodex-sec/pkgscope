@@ -225,6 +225,32 @@ class CveList(unittest.TestCase):
         self.assertEqual(D.osv_affected(rec), [("Debian:13", "openssl", "3.5.2-1"), ("Debian:12", "openssl", None)])
 
 
+class SeveritySource(unittest.TestCase):
+    """One source for the shown severity: the CVSS score or the distribution."""
+
+    def test_cvss(self):
+        m = {"score": 9.8, "severity_distro": "LOW"}
+        self.assertEqual(D.effective_severity(m, "cvss"), "CRITICAL")
+        self.assertEqual(D.effective_severity({"score": 7.5, "severity_distro": None}, "cvss"), "HIGH")
+        # no score: the distribution's rating
+        self.assertEqual(D.effective_severity({"score": None, "severity_distro": "MEDIUM"}, "cvss"), "MEDIUM")
+        self.assertEqual(D.effective_severity({"score": None, "severity_distro": None}, "cvss"), "UNKNOWN")
+
+    def test_distro(self):
+        self.assertEqual(D.effective_severity({"score": 9.8, "severity_distro": "LOW"}, "distro"), "LOW")
+        # no rating of its own: from the score
+        self.assertEqual(D.effective_severity({"score": 9.8, "severity_distro": None}, "distro"), "CRITICAL")
+
+    def test_older_results_without_distro_field(self):
+        # results saved before: 'severity' was the distribution's rating
+        res = {"web01": {"matches": [{"cve": "CVE-1", "severity": "LOW", "score": 9.8}]}}
+        D.apply_severity(res, "cvss")
+        m = res["web01"]["matches"][0]
+        self.assertEqual((m["severity"], m["severity_distro"]), ("CRITICAL", "LOW"))
+        D.apply_severity(res, "distro")                 # switching back keeps the rating
+        self.assertEqual(m["severity"], "LOW")
+
+
 class CveFilterTerms(unittest.TestCase):
     """The CVE filter accepts several terms (written by the CVE list F4)."""
 

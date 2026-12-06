@@ -249,11 +249,11 @@ The UI says "host" for both backends; with Salt a host is a minion.
 | `gg` / `G` | first / last row, in the host table and in the details |
 | `d` | filter by distribution: All, RHEL/Rocky/Alma, Debian, Ubuntu, SUSE, Other |
 | `D` | distribution overview: hosts, vulnerable hosts, CVEs, queried ecosystems |
-| `s` | minimum severity (default: high and critical, config `min_severity`) |
+| `s` | minimum severity (default: high and critical, config `min_severity`). The severity is derived from the CVSS score (default) or is the rating of the distribution's security team - setting "Severity from" (`severity_source`); the CVE detail shows both |
 | `v` | vulnerable only: hides hosts without CVEs and, in the host packages and containers tabs, unaffected packages (default: off - all hosts and packages are shown; config `only_vulnerable`) |
 | `o` | sort order of the host table (host, CVEs, number of packages - most first, OS); with the focus in the CVE tab its order: CVSS (highest first, default), package name, number of CVEs, severity |
 | `c` / `C` | restart CVE matching / with an emptied cache |
-| `e` | export the CVEs of the shown hosts as CSV (one line per host and CVE) |
+| `e` | export the CVEs of the shown hosts as CSV (one line per host and CVE; `severity` as shown, `cvss` and, in the last column, `distro_severity`, the distribution's own rating) |
 | `E` | export the packages of the shown hosts as CSV, as in tabs 2 and 3 (search, filter and `v` apply): host, os, scope, container, image, manager, package, version, source package, CVEs, top severity, update to |
 | Enter (in Pkg/target) | Pkg: search in the full scan of the target (no new scan); target: load its saved full scan, or scan it once |
 | `F6` | deep search for the Pkg name on the selected host only (files, processes, systemd units, container ENV/layers) - shown in tab 4, the full scan stays |
@@ -362,6 +362,7 @@ Loaded in this order: `/etc/pkgscope.json`,
 | `use_nvd`, `use_osv` | sources on/off |
 | `osv_url`, `nvd_url` | API addresses (settings page `S`), default `https://api.osv.dev/v1` and `https://services.nvd.nist.gov/rest/json/cves/2.0` - e.g. for an internal mirror |
 | `min_severity` | initial severity filter: `UNKNOWN` (= all), `LOW`, `MEDIUM`, `HIGH` (default), `CRITICAL` |
+| `severity_source` | where the severity (labels, colours, counts, filter) comes from: `cvss` (default; derived from the CVSS score - 9.0+ critical, 7.0+ high, 4.0+ medium - or, without a score, the distribution's rating) or `distro` (the distribution's rating, e.g. Debian urgency, Red Hat impact; without one from the score). Distributions often rate lower than the CVSS score, e.g. Debian `low` for an issue with CVSS 9.8 that is not exploitable in its build |
 | `only_vulnerable` | start with "vulnerable only" (key `v`): hide hosts without CVEs and unaffected packages (default `false`) |
 | `include_related_packages` | also check packages such as `python3-requests` |
 | `ecosystems` | distribution → OSV ecosystem(s); key `rhel:10` takes precedence over `rhel` |

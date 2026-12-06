@@ -461,8 +461,7 @@ def _osv_severity(v, eco, names):
                 continue
             for k in ("severity", "urgency", "priority"):
                 text = text or norm_text_sev(d.get(k))
-    sev = text or score_to_sev(score)
-    return sev, score, vector
+    return text, score, vector          # text: the distribution's rating (or None)
 
 
 def osv_entries(v, eco, names):
@@ -476,10 +475,11 @@ def osv_entries(v, eco, names):
     for i in [v.get("id", "")] + list(v.get("aliases") or []) + list(v.get("related") or []):
         if i and not i.startswith("CVE-") and i not in advisories:
             advisories.append(i)
-    sev, score, vector = _osv_severity(v, eco, names)
+    text, score, vector = _osv_severity(v, eco, names)
     summary = " ".join((v.get("summary") or (v.get("details") or "").strip().split("\n")[0]).split())
     base = {
-        "advisories": advisories, "severity": sev, "score": score, "vector": vector,
+        "advisories": advisories, "severity": text or score_to_sev(score), "severity_distro": text,
+        "score": score, "vector": vector,
         "fixed": _osv_fixed(v, eco, names), "summary": summary[:300],
         "details": (v.get("details") or "")[:6000], "published": v.get("published", ""),
         "refs": [r.get("url") for r in (v.get("references") or []) if r.get("url")][:20],
@@ -621,6 +621,11 @@ _PKG_SRC_RE = re.compile(r"(^|, )(rpm|dpkg):|exec:(rpm|dpkg|apk):")
 FINISHED = ("done", "incomplete", "error")
 
 
+def _apply_severity(results, source):
+    import ps_data          # here: ps_data imports this module
+    ps_data.apply_severity(results, source)
+
+
 class CveChecker(object):
     def __init__(self, cfg):
         self.cfg = cfg
@@ -632,6 +637,7 @@ class CveChecker(object):
         self.osv = OSV(cfg, http, self.cache)
         self.nvd = NVD(cfg, http, self.cache)
         self.results = {}       # minion -> {"state", "matches", "notes", "ecos"}
+        self.sev_source = cfg.get("severity_source", "cvss")   # cvss | distro (ps_data.effective_severity)
         self.lock = threading.Lock()
         self.q = queue.Queue()
         self.pool = ThreadPoolExecutor(max_workers=8)
@@ -656,6 +662,13 @@ class CveChecker(object):
         with self.lock:
             self.generation += 1
             self.results = dict(results or {})
+            _apply_severity(self.results, self.sev_source)
+
+    def set_severity_source(self, source):
+        """cvss | distro - applied to all results at once."""
+        with self.lock:
+            self.sev_source = source
+            _apply_severity(self.results, source)
 
     def get(self, minion):
         with self.lock:
@@ -664,6 +677,7 @@ class CveChecker(object):
     def put(self, minion, result):
         """Set the CVE result of one host (e.g. kept from an earlier scan)."""
         with self.lock:
+            _apply_severity({minion: result}, self.sev_source)
             self.results[minion] = result
 
     def export(self):
@@ -697,6 +711,7 @@ class CveChecker(object):
                    "checked": time.time()}
             with self.lock:
                 if gen == self.generation:
+                    _apply_severity({row["minion"]: res}, self.sev_source)
                     self.results[row["minion"]] = res
 
     # --- Matching ---------------------------------------------------------------
@@ -810,10 +825,14 @@ class CveChecker(object):
                         m["advisories"] = list(e["advisories"])
                         m["fixed"] = list(e["fixed"])
                         m["ecos"] = [e["eco"]]
+                        m["severity_distro"] = e.get("severity_distro")      # None: NVD / no rating
                         merged[k] = m
                     else:
                         if SEV_RANK.get(e["severity"], 0) > SEV_RANK.get(m["severity"], 0):
                             m["severity"] = e["severity"]
+                        ed = e.get("severity_distro")
+                        if ed and SEV_RANK.get(ed, 0) > SEV_RANK.get(m.get("severity_distro") or "", 0):
+                            m["severity_distro"] = ed
                         if e.get("score") is not None and (m.get("score") is None or e["score"] > m["score"]):
                             m["score"], m["vector"] = e["score"], e.get("vector", "")
                         for a in e["advisories"]:

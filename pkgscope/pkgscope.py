@@ -118,7 +118,10 @@ View
                   (also in this help and the other windows)
   gg  G           first / last row (table and details)
   d               filter by distribution (All, RHEL/Rocky/Alma, Debian, Ubuntu, SUSE)
-  s               minimum severity (all, low+ ... critical only; default: high+)
+  s               minimum severity (all, low+ ... critical only; default: high+).
+                  The severity comes from the CVSS score (default) or from
+                  the distribution's rating - setting 'Severity from'; the
+                  CVE detail (Enter) shows both
   v               vulnerable only on/off: hides hosts without CVEs and
                   unaffected packages (default: off = everything is shown)
   o               sort order of the host table (host, CVEs, packages, OS); with
@@ -933,7 +936,7 @@ class App(object):
                 w = csv.writer(fh, delimiter=";")
                 w.writerow(["host", "os", "status", "scope", "package", "installed", "cve",
                             "severity", "cvss", "fixed_in", "advisories", "source",
-                            "ecosystem", "summary"])
+                            "ecosystem", "summary", "distro_severity"])
                 for r in rows:
                     st, ms, _ = self.cve_of(r["minion"])
                     if not ms:
@@ -945,7 +948,8 @@ class App(object):
                                     ", ".join(m.get("packages", [])), m.get("installed", ""), m["cve"],
                                     m.get("severity", ""), m.get("score") if m.get("score") is not None else "",
                                     ", ".join(m.get("fixed", [])), ", ".join(m.get("advisories", [])),
-                                    m.get("source", ""), ", ".join(m.get("ecos", [])), m.get("summary", "")])
+                                    m.get("source", ""), ", ".join(m.get("ecos", [])), m.get("summary", ""),
+                                    m.get("severity_distro") or ""])
             self.message("Export written: %s (%d hosts)" % (ps_config.short_path(os.path.abspath(path)), len(rows)))
         except (OSError, IOError) as e:
             self.message("Export failed: %s" % e, True)
@@ -992,6 +996,12 @@ class App(object):
         L = [
             "%s   %s   %s" % (m["cve"], SEV_LABEL.get(m["severity"], m["severity"]), sc),
             "",
+            "Severity:      %s - %s" % (SEV_LABEL.get(m["severity"], m["severity"]), self.sev_source_text()),
+            "CVSS:          %s" % (("%.1f (%s)" % (m["score"], m.get("vector") or "no vector"))
+                                   if m.get("score") is not None else "none published"),
+            "Distribution:  %s" % (SEV_LABEL.get(m.get("severity_distro"), m.get("severity_distro"))
+                                   if m.get("severity_distro") else "no rating of its own")
+            + "   (the rating of the distribution's security team for this package)",
             "Scope:         %s" % m.get("scope", ""),
         ] + ([
             "Image:         %s" % self.image_of(vis[min(self.sel, len(vis) - 1)]["minion"], m.get("scope", ""))
@@ -1003,7 +1013,6 @@ class App(object):
                                    "version, without a fixed version"),
             "Advisories:    %s" % (", ".join(m.get("advisories", [])) or "-"),
             "Source:        %s  (%s)" % (m.get("source", ""), ", ".join(m.get("ecos", []))),
-            "Vector:        %s" % (m.get("vector") or "-"),
             "Published:     %s" % (m.get("published", "")[:10] or "-"),
             "",
             "Summary:",
@@ -1294,7 +1303,7 @@ class App(object):
         if self.cve_filter():
             parts.append("Severity: any (CVE filter)")
         else:
-            parts.append("Severity: %s" % MIN_SEV[self.minsev][0])
+            parts.append("Severity: %s (%s)" % (MIN_SEV[self.minsev][0], self.sev_source_label()))
         if self.view():
             parts.append("Packages '%s': %d of %d hosts" % (self.view(), len(self.visible()), len(self.rows())))
         elif self.component() not in ("*", "") and (self.run or self.loaded):
@@ -1510,6 +1519,14 @@ class App(object):
         h = getattr(self, "_hidden", {}) or {}
         keys = ("v", "d", "f", "p") if searches else ("v", "d")
         return ", ".join("%d by %s" % (h[k], names[k]) for k in keys if h.get(k))
+
+    def sev_source_label(self):
+        return "CVSS" if self.cfg.get("severity_source", "cvss") == "cvss" else "distribution"
+
+    def sev_source_text(self):
+        if self.cfg.get("severity_source", "cvss") == "cvss":
+            return "from the CVSS score (without one: the distribution's rating); setting 'Severity from'"
+        return "the distribution's rating (without one: from the CVSS score); setting 'Severity from'"
 
     def cves_hidden_by_severity(self, minion):
         """CVEs of a host below the severity setting (0 with a CVE filter: it
@@ -1937,8 +1954,9 @@ class App(object):
                 if st == "incomplete":
                     L.append(("CVE check INCOMPLETE - some queries failed, more CVEs may be missing ('c' checks again)",
                               A["err"], None))
-                L.append(("%d CVEs  (checked against: %s)   Enter = details   sorted by %s (o: change)"
-                          % (len(ms), ", ".join(res.get("ecos", [])), self.cve_sort_label()), A["dim"], None))
+                L.append(("%d CVEs  (checked against: %s)   severity from %s   Enter = details   sorted by %s (o: change)"
+                          % (len(ms), ", ".join(res.get("ecos", [])), self.sev_source_label(), self.cve_sort_label()),
+                          A["dim"], None))
                 old_k = sum(1 for m in ms if ps_data.match_running(m, r) is False)
                 if old_k:
                     L.append(("%d of them only in kernels that are not running (dimmed: affected only after a "
@@ -2150,6 +2168,8 @@ class App(object):
         ("head", None, "", None),
         ("head", None, "Display (applied now as well)", None),
         ("value", "min_severity", "Severity", [lvl for _, lvl in MIN_SEV]),
+        ("value", "severity_source", "Severity from: cvss (score) or distro (rating of the distribution)",
+         list(ps_data.SEVERITY_SOURCES)),
         ("flag", "only_vulnerable", "Vulnerable only (v)", None),
         ("value", "sort", "Sort order", list(SORTS)),
         ("value", "cve_sort", "Sort order of the CVE tab", list(CVE_SORTS)),
@@ -2301,6 +2321,9 @@ class App(object):
             self.backend = ps_backend.make_backend(self.cfg)
         # display settings apply right away
         self.minsev = next((i for i, (_, lvl) in enumerate(MIN_SEV) if lvl == upd["min_severity"]), self.minsev)
+        if upd.get("severity_source") in ps_data.SEVERITY_SOURCES:
+            self.checker.set_severity_source(upd["severity_source"])
+            self._cve_cache = {}
         self.sort = SORTS.index(upd["sort"]) if upd["sort"] in SORTS else self.sort
         self.cve_sort = CVE_SORTS.index(upd["cve_sort"]) if upd.get("cve_sort") in CVE_SORTS else self.cve_sort
         name = self.selected_name()
