@@ -10,6 +10,7 @@ Terms:
   scope     "host" or "container:<engine>:<name>"
 """
 
+import fnmatch
 import re
 
 from ps_vulndb import SEV_RANK, _vt, score_to_sev
@@ -343,3 +344,22 @@ def apply_severity(results, source="cvss"):
             if "severity_distro" not in m:
                 m["severity_distro"] = m.get("severity")
             m["severity"] = effective_severity(m, source)
+
+
+# --- Search fields (Pkg, Target, CVE filter) -------------------------------
+# One rule for all three, so that every prefix of a search that finds a name
+# finds it too (nothing disappears while typing):
+#   without * or ?  a word of the name starts with the text
+#                   (len -> lenovo01, 01 -> lenovo-01, ovo -> not lenovo01)
+#   with * or ?     a pattern from the start of the name; more may follow
+#                   (*ovo and *ov -> lenovo01, php* -> php-fpm, pyth?n -> python3)
+
+def search_matcher(pat, lib=False):
+    """-> function(name) -> bool for one search term (case-insensitive).
+    lib=True (package names): php also finds libphp."""
+    pat = (pat or "").lower()
+    if any(c in pat for c in "*?"):
+        rx = re.compile(fnmatch.translate(pat.rstrip("*") + "*"))
+        return lambda n: bool(n) and rx.match(n.lower()) is not None
+    rx = re.compile(r"(^|[^a-z0-9])" + ("(lib)?" if lib else "") + re.escape(pat))
+    return lambda n: bool(n) and rx.search(n.lower()) is not None

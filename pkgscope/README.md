@@ -14,7 +14,7 @@ distribution against known CVEs. For an overview see the
    start, so the hosts are not scanned again.
 2. **Search** - the Pkg field (key `p`) only searches in the full scan, without
    a new scan: `php` (php, php8.2-fpm, libphp ...), `php*` (starts with php),
-   `*php*` (contains php), `pyth?n` (one character). The table shows the
+   `*php` (contains php), `pyth?n` (one character). The table shows the
    hosts with matching packages or containers (PACKAGES: the matching
    packages), the tabs only their packages, containers and CVEs. Empty or
    `*` shows everything.
@@ -237,8 +237,8 @@ The UI says "host" for both backends; with Salt a host is a minion.
 
 | Key | Function |
 |---|---|
-| `p` `t` `f` | enter Pkg / target / CVE filter (`F2` also enters Pkg). All three start with `*` (= everything); the first character typed replaces it. Pkg: a name (`php`), a pattern (`php*` = starts with php, `*php*` = contains php, `pyth?n` = one character; the whole package/program name must match) or `*` alone for all packages. Target: globs (`pod*`, `web?1`), several separated by comma or space (`web*,db01`), `L@a,b`; with Salt also compound targets |
-| `f` CVE filter | shows only the hosts with a CVE whose ID or advisory ID contains the text - e.g. `CVE-2026-1234`, `2026-1234`, `RHSA-2026:`, `DSA-5` - and everywhere only these CVEs: the CVE counts in the host table and all tabs below (at any severity; in the packages tab `v` hides the unaffected packages). With a Pkg search only its CVEs count. Patterns match the whole ID (`CVE-2026-*`, `CVE-2026-1185?`); several terms separated by comma (one of them is enough); `*` or empty = no filter. No new scan. The status line shows `CVE filter 'x': n of m hosts` |
+| `p` `t` `f` | enter Pkg / target / CVE filter (`F2` also enters Pkg). All three start with `*` (= everything); the first character typed replaces it. All three search the same way: without `*`/`?` a word of the name starts with the text (`len` finds `lenovo01`, `ovo` does not); with `*`/`?` a pattern from the start of the name, more may follow (`*ovo` and `*ov` find `lenovo01`). Pkg: a name (`php` also finds `php8.2-fpm`, `libphp`), a pattern (`php*`, `*php`, `pyth?n` = one character) or `*` alone for all packages. Target: globs (`pod*`, `web?1`), several separated by comma or space (`web*,db01`), `L@a,b`; with Salt also compound targets |
+| `f` CVE filter | shows only the hosts with a CVE whose ID or advisory ID matches the text - e.g. `CVE-2026-1234`, `2026-1234`, `RHSA-2026:`, `DSA-5` - and everywhere only these CVEs: the CVE counts in the host table and all tabs below (at any severity; in the packages tab `v` hides the unaffected packages). With a Pkg search only its CVEs count. Patterns: `CVE-2026-*`, `CVE-2026-1185?`; several terms separated by comma (one of them is enough); `*` or empty = no filter. No new scan. The status line shows `CVE filter 'x': n of m hosts` |
 | `F4` CVE list | all CVEs of the shown result at any severity, with severity, CVSS, number of hosts, package and summary. Typing filters (ID, package, text), Space selects (several), Ctrl-A selects or clears all shown, Ctrl-N clears the whole selection; Enter applies the selection as CVE filter - with nothing selected it removes the CVE filter. A full CVE ID that is in no result: Enter looks it up at OSV - whether it is known and which Debian, Ubuntu or Alpine packages it names (fixed in / no fix yet). Red Hat, Rocky, Alma and SUSE publish advisories that cannot be looked up by CVE ID |
 | `T` / `F3` | select hosts from a list, applied as `L@…` target |
 | arrows, PgUp/PgDn | select host or CVE |
@@ -255,7 +255,7 @@ The UI says "host" for both backends; with Salt a host is a minion.
 | `c` / `C` | restart CVE matching / with an emptied cache - both ask first (`y` or Enter: yes, `n` or Esc: no), since checking many hosts can take minutes |
 | `e` | export the CVEs of the shown hosts as CSV (one line per host and CVE; `severity` as shown, `cvss` and, in the last column, `distro_severity`, the distribution's own rating) |
 | `E` | export the packages of the shown hosts as CSV, as in tabs 2 and 3 (search, filter and `v` apply): host, os, scope, container, image, manager, package, version, source package, CVEs, top severity, update to |
-| Enter (in Pkg/target) | Pkg: search in the full scan of the target (no new scan); target: load its saved full scan, or scan it once |
+| Enter (in Pkg/target) | Pkg: search in the full scan of the target (no new scan); target: the shown hosts are already filtered while typing (`len` or `*ovo` finds `lenovo01`; `L@` lists match exact names); Enter only loads the saved full scan of the target, or scans it once, if the shown scan does not contain it (e.g. it was a scan of `web*` only) |
 | `F6` | deep search for the Pkg name on the selected host only (files, processes, systemd units, container ENV/layers) - shown in tab 4, the full scan stays |
 | `F7` | deep search for the Pkg name on all hosts of the target - shown in tab 4 of every host, the full scan stays; the last deep search of each host is saved |
 | `R` / `F5` | new full scan of the target (replaces the saved result) |

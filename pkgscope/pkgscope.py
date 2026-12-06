@@ -56,18 +56,23 @@ SORT_ALIASES = {"Version": "Packages"}                # saved by older versions
 CVE_SORTS = ["CVSS", "Package", "CVEs", "Severity"]   # CVE tab (o with the focus in the tab)
 TABS = ["CVEs", "Host packages", "Containers/images", "Files/processes", "Notes"]
 NAME_RE = re.compile(r"^(\*|(?=.*[A-Za-z0-9])[A-Za-z0-9._+*?-]+)$")   # '*' = all installed
-# packages; php* / *php* / pyth?n = patterns (the whole name must match)
+# packages; php* / *php / pyth?n = patterns (ps_data.search_matcher)
 
 HELP = """\
 PkgScope %s - key bindings
 
 Search
+  The three fields Pkg, Target and CVE filter search the same way:
+  without * or ?  a word of the name starts with the text
+                  (len -> lenovo01, 01 -> lenovo-01, ovo -> not lenovo01)
+  with * or ?     a pattern from the start of the name, more may follow
+                  (*ovo and *ov -> lenovo01, php* -> php-fpm)
   The basis is a full scan of the target: every installed package (rpm/dpkg,
   rpm/dpkg/apk in running containers) of every host, saved in results/.
   Enter loads it if it exists, otherwise it is scanned once.
   p  or F2        Pkg field = search in the full scan (no new scan):
                   php (php, php8.2-fpm, libphp ...), php* (starts with php),
-                  *php* (contains php), pyth?n (one character). Shows the
+                  *php (contains php), pyth?n (one character). Shows the
                   hosts with matching packages or containers and only their
                   packages and CVEs. Empty or * = everything
   F6              deep search for the Pkg name on the selected host only:
@@ -79,11 +84,14 @@ Search
                   scan (R) or rescan (r) of the host
   t               enter target: globs (*, pod*, web?1), several separated by
                   comma or space (web*,db01), L@a,b; with Salt also compound
-                  targets (G@os_family:Debian)
+                  targets (G@os_family:Debian). While typing, the shown
+                  hosts are filtered (len or *ovo -> lenovo01; L@ lists:
+                  exact names); Enter scans only if
+                  the shown scan does not contain the target
   T  or F3        select hosts from a list (type to filter, Space: toggle,
                   Ctrl-A: all/none, Enter: apply as target)
   f               CVE filter (no new scan): shows only the hosts with a CVE
-                  whose ID or advisory ID contains the text, at any severity
+                  whose ID or advisory ID matches the text, at any severity
                   - e.g. CVE-2026-1234, 2026-1234, RHSA-2026:, DSA-5. The CVE
                   counts above and all tabs below then show only these CVEs
                   (packages: v hides the unaffected ones). With a Pkg search
@@ -392,6 +400,30 @@ class App(object):
             return self.loaded.get("target", "")
         return ""
 
+    def target_view(self):
+        """Typed target that filters the shown hosts while typing, with the
+        rule of the Pkg field (ps_data.search_matcher: *ov and len find
+        lenovo01, ovo does not): list of match functions, or None (no data,
+        empty, the target of the data, or a grain target that needs Salt)."""
+        t = self.target.text.strip()
+        if not (self.run or self.loaded) or t in ("", "*") or t == self.data_target():
+            return None
+        pats = ps_backend.target_patterns(t)
+        if not pats:
+            return None
+        if t.startswith("L@"):                  # host list (picker T): exact names
+            names = set(x.lower() for x in pats)
+            return [lambda n: (n or "").lower() in names]
+        return [ps_data.search_matcher(x) for x in pats]
+
+    def target_covered(self, tgt):
+        """The shown scan contains every host of the target: Enter only
+        filters, no new scan (data of all hosts, or the same target)."""
+        if not (self.run or self.loaded):
+            return False
+        dt = self.data_target() or "*"
+        return dt == tgt or (dt == "*" and ps_backend.target_patterns(tgt) is not None)
+
     # --- Package search in a full scan ---------------------------------------
     # The shown data is normally a full scan ('*': every package of every
     # host). The component field then only searches in it - no new scan.
@@ -404,13 +436,10 @@ class App(object):
 
     @staticmethod
     def _matcher(pat):
-        """php -> like the check script (php, php8.2-fpm, libphp ...);
-        php* / *php* / pyth?n -> the whole name must match."""
-        if any(c in pat for c in "*?"):
-            rx = re.compile(fnmatch.translate(pat.lower()))
-            return lambda n: bool(n) and rx.match(n.lower()) is not None
-        rx = re.compile(r"(^|[^a-z0-9])(lib)?" + re.escape(pat.lower()))
-        return lambda n: bool(n) and rx.search(n.lower()) is not None
+        """php -> a word starts with it (php, php8.2-fpm, libphp ...);
+        php* / *php / pyth?n -> pattern from the start of the name
+        (ps_data.search_matcher, the same rule as Target and CVE filter)."""
+        return ps_data.search_matcher(pat, lib=True)
 
     def view_match(self, r):
         """-> (set of package finding indexes, set of container locations)
@@ -479,18 +508,17 @@ class App(object):
 
     @staticmethod
     def cve_hit(m, f):
-        """CVE ID or an advisory ID of match m contains f (lower case);
-        f with * or ? is a pattern for the whole ID (CVE-2026-*, *-1185?).
+        """CVE ID or an advisory ID of match m found by f (lower case), with
+        the rule of all search fields (ps_data.search_matcher): 2026-9079 or
+        9079 (a word starts with it), CVE-2026-*, *-1185 (pattern).
         Several terms separated by comma or space: one of them is enough
         (the CVE list F4 writes 'cve-2026-9079, cve-2026-10536')."""
         ids = [i.lower() for i in [m.get("cve", "")] + list(m.get("advisories") or [])]
         for t in re.split(r"[,\s]+", f):
             if not t:
                 continue
-            if any(c in t for c in "*?"):
-                if any(fnmatch.fnmatchcase(i, t) for i in ids):
-                    return True
-            elif any(t in i for i in ids):
+            ok = ps_data.search_matcher(t)
+            if any(ok(i) for i in ids):
                 return True
         return False
 
@@ -531,7 +559,11 @@ class App(object):
         f = self.cve_filter()
         out = []
         hidden = {}                 # why hosts are not listed -> count (hidden_text())
+        tv = self.target_view()
         for r in rows:
+            if tv and not any(ok(r.get("minion")) for ok in tv):
+                hidden["t"] = hidden.get("t", 0) + 1
+                continue
             oid = (r.get("os_id") or "").lower()
             if dset == "other":
                 if oid in KNOWN_OS:
@@ -549,7 +581,7 @@ class App(object):
                     continue
             if f:
                 # CVE filter: only hosts with a CVE whose ID or advisory ID
-                # contains the text - at any severity; with a Pkg search only
+                # matches the text - at any severity; with a Pkg search only
                 # the CVEs of the matching packages count. The details below
                 # stay complete.
                 if not self.cve_filter_hit(r, f):
@@ -794,7 +826,7 @@ class App(object):
         if comp and not NAME_RE.match(comp):
             self.message("Invalid Pkg name (allowed: A-Z a-z 0-9 . _ + -, patterns such as php* or *php*, or * / empty for all packages)", True)
             return
-        if self.component() == "*" and self.data_target() == tgt and (self.run or self.loaded):
+        if self.component() == "*" and self.target_covered(tgt):
             self.focus = "table"
             self.sel = self.top = self.dsel = self.dtop = 0
             self.view_message()
@@ -1311,6 +1343,12 @@ class App(object):
             parts.append("Severity: any (CVE filter)")
         else:
             parts.append("Severity: %s (%s)" % (MIN_SEV[self.minsev][0], self.sev_source_label()))
+        tgt = self.target.text.strip() or "*"
+        if (self.run or self.loaded) and tgt != (self.data_target() or "*"):
+            if self.target_covered(tgt):
+                parts.append("Target '%s': %d of %d hosts" % (tgt, len(self.visible()), len(self.rows())))
+            else:
+                parts.append("Target '%s' not in the shown scan - Enter loads/scans it" % tgt)
         if self.view():
             parts.append("Packages '%s': %d of %d hosts" % (self.view(), len(self.visible()), len(self.rows())))
         elif self.component() not in ("*", "") and (self.run or self.loaded):
@@ -1351,7 +1389,7 @@ class App(object):
         w_cve = 22
         w_ver = max(10, W - (w_min + w_os + w_st + w_cve + 9))
         ver_head = "PACKAGES" if self.component() == "*" else "VERSIONS"
-        cols = [("HOST", w_min), ("OS", w_os), ("STATUS", w_st), (ver_head, w_ver), ("CVEs  (C/H/M/L)", w_cve)]
+        cols = [("TARGET", w_min), ("OS", w_os), ("STATUS", w_st), (ver_head, w_ver), ("CVEs  (C/H/M/L)", w_cve)]
         x = 1
         for name, w in cols:
             self.put(y, x, name.ljust(w), self.A["head"], w)
@@ -1522,9 +1560,10 @@ class App(object):
         """'2 by v (vulnerable only), 1 by d (distro)' - hosts the filters hide;
         the Pkg search and the CVE filter only with searches=True (the status
         line shows their 'x of y hosts' anyway)."""
-        names = {"p": "the Pkg search", "f": "the CVE filter", "d": "d (distro)", "v": "v (vulnerable only)"}
+        names = {"p": "the Pkg search", "f": "the CVE filter", "d": "d (distro)", "v": "v (vulnerable only)",
+                 "t": "the Target"}
         h = getattr(self, "_hidden", {}) or {}
-        keys = ("v", "d", "f", "p") if searches else ("v", "d")
+        keys = ("v", "d", "f", "p", "t") if searches else ("v", "d")
         return ", ".join("%d by %s" % (h[k], names[k]) for k in keys if h.get(k))
 
     def sev_source_label(self):
@@ -2906,9 +2945,9 @@ class App(object):
                 name = self.selected_name()
                 edit.set("")
                 edit.handle(k)
-                if self.focus == "filter":
+                if self.focus in ("filter", "target"):
                     self.reselect(name)
-            elif self.focus == "filter":
+            elif self.focus in ("filter", "target"):
                 name = self.selected_name()
                 edit.handle(k)
                 self.reselect(name)         # stay on the host while it is still listed

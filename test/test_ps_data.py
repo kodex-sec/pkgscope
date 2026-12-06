@@ -266,5 +266,29 @@ class CveFilterTerms(unittest.TestCase):
         self.assertFalse(self.hit(m, "cve-2026-1, cve-2026-2"))
 
 
+class SearchFields(unittest.TestCase):
+    """One rule for Pkg, Target and CVE filter."""
+
+    def test_word_start(self):
+        ok = D.search_matcher("len")
+        self.assertTrue(ok("Lenovo01"))
+        self.assertFalse(D.search_matcher("ovo")("lenovo01"))
+        self.assertTrue(D.search_matcher("01")("lenovo-01"))
+
+    def test_pattern_from_start(self):
+        for p in ("*", "*o", "*ov", "*ovo", "len*", "l?n"):
+            self.assertTrue(D.search_matcher(p)("lenovo01"), p)
+        self.assertFalse(D.search_matcher("ov*")("lenovo01"))
+
+    def test_lib_prefix_only_for_packages(self):
+        self.assertTrue(D.search_matcher("php", lib=True)("libphp"))
+        self.assertFalse(D.search_matcher("php")("libphp"))
+
+    def test_cve_ids(self):
+        self.assertTrue(D.search_matcher("2026-9079")("cve-2026-9079"))
+        self.assertTrue(D.search_matcher("rhsa-2026:")("rhsa-2026:1234"))
+        self.assertFalse(D.search_matcher("079")("cve-2026-9079"))
+
+
 if __name__ == "__main__":
     unittest.main()
