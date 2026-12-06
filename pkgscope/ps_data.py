@@ -263,3 +263,51 @@ def stopped_containers(row):
     return [{"location": c.get("location", ""), "image": c.get("image", ""), "status": c.get("status", ""),
              "same_as": running.get(c.get("image"))}
             for c in sorted(cs, key=lambda c: c.get("location", "")) if is_stopped(c)]
+
+
+# --- CVE list (F4) and lookup of unknown CVEs ---------------------------------------
+
+CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.I)
+
+
+def cve_catalog(results):
+    """All CVEs of a scan for the CVE list (F4), at any severity.
+    results: {minion: CVE check result with "matches"}.
+    -> [{"cve", "severity", "score", "hosts": set, "packages": [names], "summary"}],
+    highest CVSS first, then the CVE number."""
+    cat = {}
+    for minion, res in (results or {}).items():
+        for m in (res or {}).get("matches", []):
+            c = cat.setdefault(m["cve"], {"cve": m["cve"], "severity": "UNKNOWN", "score": None,
+                                          "hosts": set(), "packages": [], "summary": ""})
+            c["hosts"].add(minion)
+            if SEV_RANK.get(m.get("severity"), 0) > SEV_RANK.get(c["severity"], 0):
+                c["severity"] = m["severity"]
+            if m.get("score") is not None and (c["score"] is None or m["score"] > c["score"]):
+                c["score"] = m["score"]
+            for lb in m.get("packages", []):
+                n = split_label(lb)[0]
+                n = n.split(":", 1)[1] if ":" in n else n
+                if n not in c["packages"]:
+                    c["packages"].append(n)
+            if not c["summary"] and m.get("summary"):
+                c["summary"] = m["summary"]
+    out = list(cat.values())
+    for c in out:
+        c["packages"].sort(key=lambda n: (len(n), n))
+    out.sort(key=lambda c: (-(c["score"] if c["score"] is not None else -1), _vt(c["cve"])))
+    return out
+
+
+def osv_affected(record):
+    """Distribution packages an OSV record names -> [(ecosystem, package,
+    fixed version or None)] (None: no fixed version, i.e. still open)."""
+    out = []
+    for a in (record or {}).get("affected") or []:
+        pk = a.get("package") or {}
+        eco, name = pk.get("ecosystem", ""), pk.get("name", "")
+        if not eco or not name:
+            continue
+        fixed = [ev["fixed"] for r in a.get("ranges") or [] for ev in r.get("events") or [] if ev.get("fixed")]
+        out.append((eco, name, max(fixed, key=_vt) if fixed else None))
+    return out

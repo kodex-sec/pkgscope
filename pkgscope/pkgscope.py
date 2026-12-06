@@ -88,8 +88,14 @@ Search
                   counts above and all tabs below then show only these CVEs
                   (packages: v hides the unaffected ones). With a Pkg search
                   only its CVEs count. Patterns: CVE-2026-*, CVE-2026-1185?.
+                  Several terms separated by comma: one of them is enough.
                   * or empty = everything. All three fields start with *;
                   the first character typed replaces it.
+  F4              CVE list: all CVEs of the result (any severity) with
+                  severity, CVSS, hosts, package and summary - type to filter,
+                  Space: select (several), Enter: apply as CVE filter. A full
+                  CVE ID that is in no result: Enter looks it up at OSV (known?
+                  which Debian/Ubuntu/Alpine packages, fixed in?)
   Esc             leave the input field
   r               rescan only the selected host (the others keep their results)
   R  or F5        new full scan of all hosts of the target - replaces the
@@ -265,6 +271,7 @@ class App(object):
         self.msg_err = False
         self.msg_t = 0
         self.popup = None           # {"title", "lines", "top"}
+        self.cvepick = None         # CVE list (F4): {"items", "sel", "cur", "top", "filter", "lookup"}
         self.prompt = None          # {"title", "edit", "cb"}
         self.picker = None          # minion picker, see open_picker()
         self.settings = None        # settings page, see open_settings()
@@ -466,11 +473,19 @@ class App(object):
     @staticmethod
     def cve_hit(m, f):
         """CVE ID or an advisory ID of match m contains f (lower case);
-        f with * or ? is a pattern for the whole ID (CVE-2026-*, *-1185?)."""
-        ids = [m.get("cve", "")] + list(m.get("advisories") or [])
-        if any(c in f for c in "*?"):
-            return any(fnmatch.fnmatchcase(i.lower(), f) for i in ids)
-        return any(f in i.lower() for i in ids)
+        f with * or ? is a pattern for the whole ID (CVE-2026-*, *-1185?).
+        Several terms separated by comma or space: one of them is enough
+        (the CVE list F4 writes 'cve-2026-9079, cve-2026-10536')."""
+        ids = [i.lower() for i in [m.get("cve", "")] + list(m.get("advisories") or [])]
+        for t in re.split(r"[,\s]+", f):
+            if not t:
+                continue
+            if any(c in t for c in "*?"):
+                if any(fnmatch.fnmatchcase(i, t) for i in ids):
+                    return True
+            elif any(t in i for i in ids):
+                return True
+        return False
 
     def cve_of(self, minion):
         """-> (state, matches, count per severity): within the severity
@@ -1146,7 +1161,7 @@ class App(object):
             self.put(yb, 0, line.ljust(W - len(hint)) + hint, self.A["field_f"] | curses.A_BOLD)
 
         # Footer: the key list
-        keys = " p:Pkg t:Target T:Hosts r:Rescan host R:Full scan f:CVE filter d:Distro s:Sev v:Vulnerable o:Sort c:CVE e/E:Export S:Settings ?:Help q:Quit"
+        keys = " p:Pkg t:Target T:Hosts r:Rescan host R:Full scan f/F4:CVE filter d:Distro s:Sev v:Vulnerable o:Sort c:CVE e/E:Export S:Settings ?:Help q:Quit"
         self.put(H - 1, 0, keys.ljust(W), self.A["title"])
 
         if self.popup:
@@ -1157,8 +1172,10 @@ class App(object):
             self.draw_prompt()
         if self.picker:
             self.draw_picker()
+        if self.cvepick:
+            self.draw_cvepick()
 
-        if self.cursor and not (self.popup and not self.prompt) and not self.picker and not (self.settings and not self.prompt):
+        if self.cursor and not (self.popup and not self.prompt) and not self.picker and not self.cvepick and not (self.settings and not self.prompt):
             try:
                 curses.curs_set(1)
                 scr.move(*self.cursor)
@@ -2551,6 +2568,169 @@ class App(object):
                  A["dim"], w - 4)
         self.cursor = None
 
+    # --- CVE list (F4) -------------------------------------------------------------
+    def open_cvepick(self):
+        """All CVEs of the shown result (any severity) to pick for the CVE
+        filter; a CVE ID that is not in the list can be looked up at OSV."""
+        results = dict((m, self.checker.get(m)) for m in self.rows())
+        items = ps_data.cve_catalog(results)
+        cur = set(t.upper() for t in re.split(r"[,\s]+", self.filter.text.strip()) if t)
+        self.cvepick = {"items": items, "sel": set(c["cve"] for c in items if c["cve"] in cur),
+                        "cur": 0, "top": 0, "filter": LineEdit(""), "lookup": None}
+        if not items:
+            self.message("No CVEs in the shown result yet (scan / CVE check first) - "
+                         "type a CVE ID and press Enter to look it up at OSV")
+
+    def _cvepick_visible(self):
+        p = self.cvepick
+        f = p["filter"].text.strip().lower()
+        if not f:
+            return p["items"]
+        return [c for c in p["items"] if f in c["cve"].lower() or f in c["summary"].lower()
+                or any(f in n.lower() for n in c["packages"])]
+
+    def _cvepick_lookup(self, cve):
+        """OSV lookup of a CVE that is in no result (thread)."""
+        p = self.cvepick
+        p["lookup"] = {"cve": cve, "state": "running"}
+
+        def run():
+            try:
+                res = self.checker.osv.lookup_cve(cve)
+                res.update(cve=cve, state="done")
+            except Exception as e:      # network, proxy ... - shown in the list
+                res = {"cve": cve, "state": "error", "error": str(e)[:200]}
+            if self.cvepick is p:
+                p["lookup"] = res
+        t = threading.Thread(target=run)
+        t.daemon = True
+        t.start()
+
+    def handle_cvepick(self, k):
+        p = self.cvepick
+        if k == "\x1b" or k == curses.KEY_F4:
+            self.cvepick = None
+            return
+        vis = self._cvepick_visible()
+        H, _ = self.scr.getmaxyx()
+        page = max(1, H - 12)
+        if is_enter(k):
+            typed = p["filter"].text.strip().upper()
+            if not vis and ps_data.CVE_ID_RE.match(typed):
+                self._cvepick_lookup(typed)             # in no result: ask OSV (the selection stays)
+                return
+            if not p["sel"]:
+                self.message("No CVE selected - Space selects, Esc cancels", True)
+                return
+            name = self.selected_name()
+            self.filter.set(", ".join(sorted(p["sel"], key=ps_vulndb._vt)))
+            self.cvepick = None
+            self.focus = "table"
+            self.reselect(name)
+            self.message("CVE filter: %d CVEs - %d of %d hosts affected"
+                         % (len(p["sel"]), len(self.visible()), len(self.rows())))
+            return
+        if k == " ":
+            if vis:
+                p["sel"].symmetric_difference_update([vis[min(p["cur"], len(vis) - 1)]["cve"]])
+        elif k == "\x01":                       # Ctrl-A: all/none of the visible
+            ids = set(c["cve"] for c in vis)
+            p["sel"] = (p["sel"] - ids) if ids <= p["sel"] else (p["sel"] | ids)
+        elif k == curses.KEY_DOWN:
+            p["cur"] += 1
+        elif k == curses.KEY_UP:
+            p["cur"] -= 1
+        elif k == curses.KEY_NPAGE:
+            p["cur"] += page
+        elif k == curses.KEY_PPAGE:
+            p["cur"] -= page
+        elif k == curses.KEY_HOME:
+            p["cur"] = 0
+        elif k == curses.KEY_END:
+            p["cur"] = len(vis) - 1
+        elif p["filter"].handle(k):
+            p["cur"] = p["top"] = 0
+            p["lookup"] = None
+        p["cur"] = max(0, min(p["cur"], len(self._cvepick_visible()) - 1))
+
+    def draw_cvepick(self):
+        H, W = self.scr.getmaxyx()
+        p = self.cvepick
+        A = self.A
+        w = min(W - 4, 150)
+        h = H - 4
+        y, x = 2, (W - w) // 2
+        self._box(y, x, h, w, "CVEs of the result (%d of %d selected) - all severities"
+                  % (len(p["sel"]), len(p["items"])))
+        self.put(y + 1, x + 2, "Filter: ", A["dim"])
+        self.put(y + 1, x + 10, (p["filter"].text + "_").ljust(w - 13), A["field_f"], w - 13)
+        body = h - 6
+        vis = self._cvepick_visible()
+        fmt = " %s %-16s %-8s %4s %5s  %-22s %s"
+        self.put(y + 2, x + 2, fmt % ("   ", "CVE", "SEVERITY", "CVSS", "HOSTS", "PACKAGE", "SUMMARY"),
+                 A["head"], w - 4)
+        typed = p["filter"].text.strip().upper()
+        if not vis:
+            lines = self._cvepick_lookup_lines(typed)
+            for i, (txt, a) in enumerate(lines[:body]):
+                self.put(y + 3 + i, x + 2, txt.ljust(w - 4), a, w - 4)
+        else:
+            if p["cur"] < p["top"]:
+                p["top"] = p["cur"]
+            if p["cur"] >= p["top"] + body:
+                p["top"] = p["cur"] - body + 1
+            for i, c in enumerate(vis[p["top"]:p["top"] + body]):
+                idx = p["top"] + i
+                pk = c["packages"][0] if c["packages"] else "-"
+                if len(c["packages"]) > 1:
+                    pk += " (+%d)" % (len(c["packages"]) - 1)
+                txt = fmt % ("[x]" if c["cve"] in p["sel"] else "[ ]", c["cve"], SEV_LABEL.get(c["severity"], "?"),
+                             "" if c["score"] is None else "%.1f" % c["score"], len(c["hosts"]), pk[:22],
+                             c["summary"])
+                a = A["sel"] if idx == p["cur"] else A.get(c["severity"], 0)
+                self.put(y + 3 + i, x + 2, txt.ljust(w - 4), a, w - 4)
+            if len(vis) > body:
+                self.put(y + 2, x + w - 16, "[%d-%d/%d]" % (p["top"] + 1, min(len(vis), p["top"] + body), len(vis)),
+                         A["dim"])
+        self.put(y + h - 2, x + 2, "Space: select  Ctrl-A: all/none  type: filter (ID, package, text)  "
+                 "Enter: apply as CVE filter (unknown CVE ID: look it up at OSV)  Esc: cancel", A["dim"], w - 4)
+        self.cursor = None
+
+    def _cvepick_lookup_lines(self, typed):
+        """Text when the filter matches no CVE of the result."""
+        A = self.A
+        p = self.cvepick
+        if not typed:
+            return [("no CVEs in the shown result", A["dim"])]
+        if not ps_data.CVE_ID_RE.match(typed):
+            return [("no CVE of the result matches '%s'" % p["filter"].text.strip(), A["dim"]),
+                    ("type a full CVE ID (CVE-2026-1234) and press Enter to look it up at OSV", A["dim"])]
+        lk = p.get("lookup")
+        if not lk or lk.get("cve") != typed:
+            return [("%s: not found on any host of the result" % typed, A["ok"]),
+                    ("Enter: look it up at OSV - is it known, and for which distribution packages?", A["dim"])]
+        if lk["state"] == "running":
+            return [("%s: not found on any host - asking OSV ..." % typed, A["dim"])]
+        if lk["state"] == "error":
+            return [("%s: not found on any host - OSV lookup failed: %s" % (typed, lk["error"]), A["err"])]
+        L = [("%s: not found on any host of the result" % typed, A["ok"]), ("", 0)]
+        if not lk["known"]:
+            L += [("OSV does not know this CVE (yet) - no statement possible; check again later.", A["err"])]
+            return L
+        L += [("OSV knows it%s: %s" % ((" (published %s)" % lk["published"]) if lk["published"] else "",
+                                         lk["summary"] or "-"), 0)]
+        if lk["affected"]:
+            L += [("", 0), ("Distribution packages named by OSV (Debian, Ubuntu, Alpine records):", A["head"])]
+            for eco, name, fixed in lk["affected"][:30]:
+                L.append(("  %-28s %-30s %s" % (eco, name, ("fixed in " + fixed) if fixed else "no fix yet"), 0))
+            if len(lk["affected"]) > 30:
+                L.append(("  ... %d more" % (len(lk["affected"]) - 30), A["dim"]))
+        else:
+            L += [("No Debian/Ubuntu/Alpine package record for it.", A["dim"])]
+        L += [("", 0), ("Red Hat, Rocky, Alma and SUSE list CVEs in their advisories (RHSA, RLSA ...), usually once "
+                         "a fix exists - they cannot be looked up by CVE ID.", A["dim"])]
+        return L
+
     def draw_prompt(self):
         H, W = self.scr.getmaxyx()
         p = self.prompt
@@ -2614,13 +2794,19 @@ class App(object):
         if self.settings:
             self.handle_settings(k)
             return True
+        if self.cvepick:
+            self.handle_cvepick(k)
+            return True
+        if k == curses.KEY_F4:
+            self.open_cvepick()
+            return True
         if k == curses.KEY_F3 or (k == "T" and self.focus not in ("comp", "target", "filter")):
             self.open_picker()
             return True
 
         # Input fields (function keys work there too: F1 help, F5 rescan, F6/F7 deep search)
         if self.focus in ("comp", "target", "filter") and \
-                k not in (curses.KEY_F1, curses.KEY_F5, curses.KEY_F6, curses.KEY_F7):
+                k not in (curses.KEY_F1, curses.KEY_F4, curses.KEY_F5, curses.KEY_F6, curses.KEY_F7):
             edit = {"comp": self.comp, "target": self.target, "filter": self.filter}[self.focus]
             if k == "\x1b":
                 self.focus = "table"
@@ -2668,7 +2854,7 @@ class App(object):
                            "edit": LineEdit(""), "cb": self.detail_search}
             return True
         if self.focus == "detail" and k in ("n", "N"):
-            if not self.dsearch and self.cve_filter() and not any(ch in self.cve_filter() for ch in "*?"):
+            if not self.dsearch and self.cve_filter() and not any(ch in self.cve_filter() for ch in "*?, "):
                 self.dsearch = self.filter.text.strip()
             if self.dsearch:
                 self.detail_find(self.dsearch, 1 if k == "n" else -1)
@@ -2946,6 +3132,7 @@ class App(object):
         "[1~": curses.KEY_HOME, "[4~": curses.KEY_END, "[7~": curses.KEY_HOME, "[8~": curses.KEY_END,
         "[5~": curses.KEY_PPAGE, "[6~": curses.KEY_NPAGE, "[3~": curses.KEY_DC,
         "OP": curses.KEY_F1, "OQ": curses.KEY_F2, "[11~": curses.KEY_F1, "[12~": curses.KEY_F2,
+        "OR": curses.KEY_F3, "OS": curses.KEY_F4, "[13~": curses.KEY_F3, "[14~": curses.KEY_F4,
         "[15~": curses.KEY_F5, "[17~": curses.KEY_F6, "[18~": curses.KEY_F7,
     }
 

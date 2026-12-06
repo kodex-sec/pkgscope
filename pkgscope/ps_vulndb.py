@@ -325,6 +325,32 @@ class OSV(object):
         self.cache.put("osvv", vid, v)
         return v
 
+    # distribution records that carry the CVE ID in their own ID
+    CVE_RECORD_PREFIXES = ("DEBIAN-", "UBUNTU-", "ALPINE-")
+
+    def lookup_cve(self, cve):
+        """Is a CVE known to OSV, and for which distribution packages?
+        -> {"known", "summary", "published", "affected": [(eco, pkg, fixed)]}.
+        Asks for the CVE record and the per-CVE records of Debian, Ubuntu and
+        Alpine. Red Hat, Rocky, Alma and SUSE publish advisories (RHSA, RLSA
+        ...) that cannot be looked up by CVE ID. Raises HttpError."""
+        import ps_data
+        cve = cve.upper()
+        out = {"known": False, "summary": "", "published": "", "affected": []}
+        for vid in (cve,) + tuple(p + cve for p in self.CVE_RECORD_PREFIXES):
+            rec = self.vuln(vid)
+            if not rec:
+                continue
+            out["known"] = True
+            if not out["summary"]:
+                out["summary"] = " ".join((rec.get("summary") or (rec.get("details") or "").strip()
+                                           .split("\n")[0]).split())
+            out["published"] = out["published"] or (rec.get("published") or "")[:10]
+            for x in ps_data.osv_affected(rec):
+                if x not in out["affected"]:
+                    out["affected"].append(x)
+        return out
+
     def prefetch(self, keys):
         """Fill the query cache for many (eco, name, version) keys with few
         requests (/v1/querybatch returns only vuln IDs; records are loaded

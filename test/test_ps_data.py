@@ -193,5 +193,52 @@ class CveTab(unittest.TestCase):
         self.assertEqual(D.package_cell(["dpkg:curl 8"], "container:podman:web"), "curl [web]")
 
 
+class CveList(unittest.TestCase):
+
+    def test_catalog_merges_hosts_and_sorts_by_cvss(self):
+        results = {
+            "web01": {"matches": [match("CVE-2026-9079", ["dpkg:curl 8"], "CRITICAL", 9.8),
+                                  match("CVE-2026-500", ["dpkg:libxml2 2"], "MEDIUM", 5.5)]},
+            "db01": {"matches": [match("CVE-2026-9079", ["rpm:libcurl 8", "rpm:curl 8"], "HIGH", 7.5),
+                                 match("CVE-2026-10536", ["rpm:curl 8"], "CRITICAL", 9.8)]},
+            "app01": None,                                  # CVE check not run
+        }
+        cat = D.cve_catalog(results)
+        self.assertEqual([c["cve"] for c in cat], ["CVE-2026-9079", "CVE-2026-10536", "CVE-2026-500"])
+        c = cat[0]
+        self.assertEqual((c["severity"], c["score"], sorted(c["hosts"])), ("CRITICAL", 9.8, ["db01", "web01"]))
+        self.assertEqual(c["packages"], ["curl", "libcurl"])
+
+    def test_cve_id(self):
+        self.assertTrue(D.CVE_ID_RE.match("CVE-2026-12345"))
+        self.assertTrue(D.CVE_ID_RE.match("cve-2026-1234"))
+        self.assertFalse(D.CVE_ID_RE.match("CVE-2026-*"))
+
+    def test_osv_affected(self):
+        rec = {"affected": [
+            {"package": {"ecosystem": "Debian:13", "name": "openssl"},
+             "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.5.2-1"}]}]},
+            {"package": {"ecosystem": "Debian:12", "name": "openssl"},
+             "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}]},
+            {"ranges": [{"type": "GIT", "events": [{"introduced": "abc"}]}]},     # no package: skipped
+        ]}
+        self.assertEqual(D.osv_affected(rec), [("Debian:13", "openssl", "3.5.2-1"), ("Debian:12", "openssl", None)])
+
+
+class CveFilterTerms(unittest.TestCase):
+    """The CVE filter accepts several terms (written by the CVE list F4)."""
+
+    def setUp(self):
+        import pkgscope
+        self.hit = pkgscope.App.cve_hit
+
+    def test_several_terms(self):
+        m = {"cve": "CVE-2026-9079", "advisories": ["DSA-6001-1"]}
+        self.assertTrue(self.hit(m, "cve-2026-1, cve-2026-9079"))
+        self.assertTrue(self.hit(m, "dsa-6001"))
+        self.assertTrue(self.hit(m, "cve-2025-*, cve-2026-*"))
+        self.assertFalse(self.hit(m, "cve-2026-1, cve-2026-2"))
+
+
 if __name__ == "__main__":
     unittest.main()
