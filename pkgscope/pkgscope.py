@@ -194,15 +194,17 @@ What runs on the hosts
 
 class LineEdit(object):
     def __init__(self, text=""):
-        self.text = text
-        self.pos = len(text)
+        self.set(text)
 
     def set(self, text):
         self.text = text
         self.pos = len(text)
+        self.typed = False          # True once the user changed the text
 
     def handle(self, k):
         t, p = self.text, self.pos
+        if k not in (curses.KEY_LEFT, curses.KEY_RIGHT, curses.KEY_HOME, curses.KEY_END, "\x01", "\x05"):
+            self.typed = True
         if isinstance(k, str) and len(k) == 1 and k.isprintable():
             self.text = t[:p] + k + t[p:]
             self.pos += 1
@@ -2898,8 +2900,9 @@ class App(object):
                     self.search_or_load()
             elif k in (curses.KEY_DOWN,):
                 self.focus = "table"
-            elif isinstance(k, str) and k.isprintable() and k != "*" and edit.text == "*":
-                # the field shows '*' (= everything): the first character replaces it
+            elif isinstance(k, str) and k.isprintable() and edit.text == "*" and not edit.typed:
+                # the field shows the preset '*' (= everything): the first character
+                # replaces it; a '*' typed by the user stays (*ovo matches Lenovo)
                 name = self.selected_name()
                 edit.set("")
                 edit.handle(k)
