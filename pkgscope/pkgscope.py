@@ -131,8 +131,8 @@ View
   D               distribution overview (ecosystems, vulnerable hosts)
 
 CVE check
-  c               (re)start the CVE check for all hosts
-  C               clear the cache and restart the CVE check
+  c               (re)start the CVE check for all hosts (asks first)
+  C               clear the cache and restart the CVE check (asks first)
   e               export CVEs as CSV (one line per host and CVE)
   E               export packages as CSV (one line per host and package,
                   as in tabs 2 and 3: search, filter and v apply)
@@ -276,6 +276,7 @@ class App(object):
         self.msg_t = 0
         self.popup = None           # {"title", "lines", "top"}
         self.cvepick = None         # CVE list (F4): {"items", "sel", "cur", "top", "filter", "lookup"}
+        self.confirm = None         # yes/no question: {"title", "lines", "cb"}
         self.prompt = None          # {"title", "edit", "cb"}
         self.picker = None          # minion picker, see open_picker()
         self.settings = None        # settings page, see open_settings()
@@ -1180,12 +1181,15 @@ class App(object):
             self.draw_settings()
         if self.prompt:
             self.draw_prompt()
+        if self.confirm:
+            self.draw_confirm()
         if self.picker:
             self.draw_picker()
         if self.cvepick:
             self.draw_cvepick()
 
-        if self.cursor and not (self.popup and not self.prompt) and not self.picker and not self.cvepick and not (self.settings and not self.prompt):
+        if self.cursor and not (self.popup and not self.prompt) and not self.picker and not self.cvepick \
+                and not self.confirm and not (self.settings and not self.prompt):
             try:
                 curses.curs_set(1)
                 scr.move(*self.cursor)
@@ -2763,6 +2767,42 @@ class App(object):
                          "a fix exists - they cannot be looked up by CVE ID.", A["dim"])]
         return L
 
+    def ask(self, title, lines, cb):
+        """Yes/no question; cb() runs on y / j / Enter."""
+        self.confirm = {"title": title, "lines": lines, "cb": cb}
+
+    def draw_confirm(self):
+        H, W = self.scr.getmaxyx()
+        c = self.confirm
+        w = min(W - 4, max(60, max(len(l) for l in c["lines"]) + 6))
+        h = len(c["lines"]) + 5
+        y, x = max(1, (H - h) // 2), (W - w) // 2
+        self._box(y, x, h, w, c["title"])
+        for i, line in enumerate(c["lines"]):
+            self.put(y + 1 + i, x + 3, line.ljust(w - 6), 0, w - 6)
+        self.put(y + h - 2, x + 3, "y / Enter: yes      n / Esc: no".ljust(w - 6), self.A["field_f"] | curses.A_BOLD, w - 6)
+
+    def ask_recheck_cves(self, clear_cache=False):
+        """c / C: the CVE check of all hosts can take minutes - ask first."""
+        n = sum(1 for r in self.rows().values() if not r.get("error"))
+        if not n:
+            self.message("No results available", True)
+            return
+        if clear_cache:
+            title = "Clear the CVE cache and check again?"
+            lines = ["The CVEs of %d hosts are checked again, every answer is fetched again" % n,
+                     "from OSV%s - this can take several minutes." % (
+                         " and the NVD (without an API key the NVD is slow)"
+                         if self.cfg.get("use_nvd", True) and self.component() != "*" else ""),   # full scan: OSV only
+                     "The shown CVE results are replaced when the check is done."]
+        else:
+            title = "Check the CVEs again?"
+            lines = ["The CVEs of %d hosts are checked again. Answers from the last %s h" % (
+                         n, self.cfg.get("cache_ttl_hours", 24)),
+                     "come from the cache, the rest from OSV - this can take a few minutes.",
+                     "The shown CVE results are replaced when the check is done."]
+        self.ask(title, lines, lambda: self.recheck_cves(clear_cache=clear_cache))
+
     def draw_prompt(self):
         H, W = self.scr.getmaxyx()
         p = self.prompt
@@ -2783,6 +2823,13 @@ class App(object):
     def handle(self, k):
         """False -> exit the program"""
         if k == curses.KEY_RESIZE:
+            return True
+        if self.confirm:
+            c, self.confirm = self.confirm, None
+            if k in ("y", "Y", "j", "J") or is_enter(k):
+                c["cb"]()
+            else:
+                self.message("Cancelled")
             return True
         if self.prompt:
             p = self.prompt
@@ -2930,10 +2977,8 @@ class App(object):
             self.cancel_scan()
         elif k == "l":
             self.load_saved()
-        elif k == "c":
-            self.recheck_cves()
-        elif k == "C":
-            self.recheck_cves(clear_cache=True)
+        elif k in ("c", "C"):
+            self.ask_recheck_cves(clear_cache=(k == "C"))
         elif k in ("d", "s", "v", "o"):
             # view changes keep the selected host (if it is still listed)
             name = self.selected_name()

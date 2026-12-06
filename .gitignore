@@ -5,3 +5,6 @@ hosts.csv
 results/
 cache/
 .DS_Store
+# CSV exports (e / E) are written to the current directory
+pkgscope_cves_*
+pkgscope_packages_*
