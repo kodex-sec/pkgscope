@@ -88,8 +88,9 @@ Search
                   hosts are filtered (len or *ovo -> lenovo01; L@ lists:
                   exact names); Enter scans only if
                   the shown scan does not contain the target
-  T  or F3        select hosts from a list (type to filter, Space: toggle,
-                  Ctrl-A: all/none, Enter: apply as target)
+  F3  or T        select hosts from a list (type to filter, Space: toggle,
+                  Ctrl-A: all/none, Enter: apply as target; nothing
+                  selected: all hosts, target *)
   f               CVE filter (no new scan): shows only the hosts with a CVE
                   whose ID or advisory ID matches the text, at any severity
                   - e.g. CVE-2026-1234, 2026-1234, RHSA-2026:, DSA-5. The CVE
@@ -98,7 +99,8 @@ Search
                   only its CVEs count. Patterns: CVE-2026-*, CVE-2026-1185?.
                   Several terms separated by comma: one of them is enough.
                   * or empty = everything. All three fields start with *;
-                  the first character typed replaces it.
+                  the first character typed replaces it, a field left
+                  empty shows * again.
   F4              CVE list: all CVEs of the result (any severity) with
                   severity, CVSS, hosts, package and summary - type to filter,
                   Space: select (several), Ctrl-N: clear the selection,
@@ -1143,6 +1145,10 @@ class App(object):
     def draw(self):
         scr = self.scr
         H, W = scr.getmaxyx()
+        # an input field left empty shows '*' again (= everything)
+        for name, edit in (("comp", self.comp), ("target", self.target), ("filter", self.filter)):
+            if self.focus != name and not edit.text.strip():
+                edit.set("*")
         scr.erase()
         self.cursor = None
         if H < 16 or W < 70:
@@ -1189,12 +1195,13 @@ class App(object):
         progress = self.progress_line(W)
         msg = self.msg if self.msg and time.time() - self.msg_t < int(self.cfg.get("message_seconds", 5)) else ""
         extra = (1 if progress else 0) + (1 if msg else 0)
-        detail_h = H - detail_y - 1 - extra
+        bar_h = len(self.KEY_BAR)
+        detail_h = H - detail_y - bar_h - extra
         cur = rows[self.sel] if rows else None
         if cur:
             self.last_host = cur["minion"]  # F6 uses it when typing a name hides the host
         self.draw_detail(detail_y, detail_h, W, cur)
-        yb = H - 1 - extra
+        yb = H - bar_h - extra
         if msg:
             # all status information: yellow with black text above the key list
             self.put(yb, 0, ((" ! " if self.msg_err else " ") + msg).ljust(W), self.A["field_f"] | curses.A_BOLD)
@@ -1206,8 +1213,8 @@ class App(object):
             self.put(yb, 0, line.ljust(W - len(hint)) + hint, self.A["field_f"] | curses.A_BOLD)
 
         # Footer: the key list
-        keys = " p:Pkg t:Target T:Hosts r:Rescan host R:Full scan f/F4:CVE filter d:Distro s:Sev v:Vulnerable o:Sort c:CVE e/E:Export S:Settings ?:Help q:Quit"
-        self.put(H - 1, 0, keys.ljust(W), self.A["title"])
+        for i, line in enumerate(self.key_bar(W)):
+            self.put(H - bar_h + i, 0, line.ljust(W), self.A["title"])
 
         if self.popup:
             self.draw_popup()
@@ -1565,6 +1572,32 @@ class App(object):
         h = getattr(self, "_hidden", {}) or {}
         keys = ("v", "d", "f", "p", "t") if searches else ("v", "d")
         return ", ".join("%d by %s" % (h[k], names[k]) for k in keys if h.get(k))
+
+    # Footer keys, two lines: the first only changes the view (instant, no
+    # host access), in screen order (header fields, then the status line);
+    # the second does something (scans, CVE queries, files), by effort.
+    # (label, drop order when the terminal is too narrow; 0 = always)
+    KEY_BAR = [
+        [("p:Pkg", 0), ("t/F3:Target", 0), ("f/F4:CVE filter", 0), ("d:Distro", 2),
+         ("s:Severity", 0), ("v:Vulnerable", 1), ("o:Sort", 3)],
+        [("r:Rescan host", 0), ("R:Full scan", 0), ("F6/F7:Deep search", 0), ("c:CVE check", 0),
+         ("e/E:Export", 1), ("S:Settings", 2), ("?:Help", 0), ("q:Quit", 0)],
+    ]
+
+    def key_bar(self, width):
+        """The key lines of the footer; a line too long for the terminal drops
+        its less important keys first (all are in the help ?)."""
+        out = []
+        for keys in self.KEY_BAR:
+            sep = "  "
+            if len(" " + sep.join(k for k, _ in keys)) > width:
+                sep = " "                       # narrow: single spaces first
+            drop = sorted(n for _, n in keys if n)
+            while drop and len(" " + sep.join(k for k, _ in keys)) > width:
+                n = drop.pop(0)
+                keys = [e for e in keys if e[1] != n]
+            out.append(" " + sep.join(k for k, _ in keys))
+        return out
 
     def sev_source_label(self):
         return "CVSS" if self.cfg.get("severity_source", "cvss") == "cvss" else "distribution"
@@ -2560,10 +2593,8 @@ class App(object):
         H, _ = self.scr.getmaxyx()
         page = max(1, H - 10)
         if is_enter(k):
-            if not p["sel"]:
-                self.message("No host selected - Space selects, Esc cancels", True)
-                return
-            if p["sel"] >= set(p["items"]):
+            if not p["sel"] or p["sel"] >= set(p["items"]):
+                # nothing or everything selected: no restriction = all hosts
                 tgt = "*"
             else:
                 tgt = "L@" + ",".join(sorted(p["sel"]))
@@ -2571,7 +2602,8 @@ class App(object):
             self.picker = None
             self.focus = "table"
             self.message("Target: %s (%d hosts) - Enter loads or scans it"
-                         % (tgt if len(tgt) < 60 else tgt[:57] + "...", len(p["sel"])))
+                         % (tgt if len(tgt) < 60 else tgt[:57] + "...",
+                            len(p["sel"]) if tgt != "*" else len(p["items"])))
             return
         if k == " ":
             if vis:
@@ -2633,7 +2665,7 @@ class App(object):
                 self.put(y + 3 + i, x + 2, (" %s %s" % (mark, m)).ljust(w - 4), a, w - 4)
             if len(vis) > body:
                 self.put(y + 2, x + w - 14, "[%d-%d/%d]" % (p["top"] + 1, min(len(vis), p["top"] + body), len(vis)), A["dim"])
-        self.put(y + h - 2, x + 2, "Space: toggle  Ctrl-A: all/none  type: filter  Enter: apply  Esc: cancel",
+        self.put(y + h - 2, x + 2, "Space: toggle  Ctrl-A: all/none  type: filter  Enter: apply (nothing selected: all)  Esc: cancel",
                  A["dim"], w - 4)
         self.cursor = None
 

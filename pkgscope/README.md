@@ -117,7 +117,7 @@ search. Quote patterns in the shell (`'*'`, `'php*'`).
 
 ### Selecting hosts
 
-`T` (or `F3`) opens a list of all hosts (Salt: `salt --preview-target '*'`, ssh: the hosts file).
+`F3` (or `T`) opens a list of all hosts (Salt: `salt --preview-target '*'`, ssh: the hosts file).
 Type to filter, Space toggles a host, Ctrl-A selects or deselects all
 visible ones, Enter applies the selection as target, e.g.
 `L@web01,web02` (all hosts selected = `*`). The list preselects the
@@ -237,10 +237,10 @@ The UI says "host" for both backends; with Salt a host is a minion.
 
 | Key | Function |
 |---|---|
-| `p` `t` `f` | enter Pkg / target / CVE filter (`F2` also enters Pkg). All three start with `*` (= everything); the first character typed replaces it. All three search the same way: without `*`/`?` a word of the name starts with the text (`len` finds `lenovo01`, `ovo` does not); with `*`/`?` a pattern from the start of the name, more may follow (`*ovo` and `*ov` find `lenovo01`). Pkg: a name (`php` also finds `php8.2-fpm`, `libphp`), a pattern (`php*`, `*php`, `pyth?n` = one character) or `*` alone for all packages. Target: globs (`pod*`, `web?1`), several separated by comma or space (`web*,db01`), `L@a,b`; with Salt also compound targets |
+| `p` `t` `f` | enter Pkg / target / CVE filter (`F2` also enters Pkg). All three start with `*` (= everything); the first character typed replaces it; a field left empty shows `*` again. All three search the same way: without `*`/`?` a word of the name starts with the text (`len` finds `lenovo01`, `ovo` does not); with `*`/`?` a pattern from the start of the name, more may follow (`*ovo` and `*ov` find `lenovo01`). Pkg: a name (`php` also finds `php8.2-fpm`, `libphp`), a pattern (`php*`, `*php`, `pyth?n` = one character) or `*` alone for all packages. Target: globs (`pod*`, `web?1`), several separated by comma or space (`web*,db01`), `L@a,b`; with Salt also compound targets |
 | `f` CVE filter | shows only the hosts with a CVE whose ID or advisory ID matches the text - e.g. `CVE-2026-1234`, `2026-1234`, `RHSA-2026:`, `DSA-5` - and everywhere only these CVEs: the CVE counts in the host table and all tabs below (at any severity; in the packages tab `v` hides the unaffected packages). With a Pkg search only its CVEs count. Patterns: `CVE-2026-*`, `CVE-2026-1185?`; several terms separated by comma (one of them is enough); `*` or empty = no filter. No new scan. The status line shows `CVE filter 'x': n of m hosts` |
 | `F4` CVE list | all CVEs of the shown result at any severity, with severity, CVSS, number of hosts, package and summary. Typing filters (ID, package, text), Space selects (several), Ctrl-A selects or clears all shown, Ctrl-N clears the whole selection; Enter applies the selection as CVE filter - with nothing selected it removes the CVE filter. A full CVE ID that is in no result: Enter looks it up at OSV - whether it is known and which Debian, Ubuntu or Alpine packages it names (fixed in / no fix yet). Red Hat, Rocky, Alma and SUSE publish advisories that cannot be looked up by CVE ID |
-| `T` / `F3` | select hosts from a list, applied as `L@…` target |
+| `F3` / `T` | select hosts from a list, applied as `L@…` target (nothing or everything selected: target `*`) |
 | arrows, PgUp/PgDn | select host or CVE |
 | Tab / Shift-Tab | next / previous field: component → target → filter → host table → detail tabs 1–5 → component |
 | `1`–`5`, ← → | tabs: CVEs, host packages, containers/images (with their packages), files/processes (deep search, F6/F7), notes (`1`–`5` also moves the focus into the tab) |
