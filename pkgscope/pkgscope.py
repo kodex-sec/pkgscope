@@ -93,7 +93,8 @@ Search
                   the first character typed replaces it.
   F4              CVE list: all CVEs of the result (any severity) with
                   severity, CVSS, hosts, package and summary - type to filter,
-                  Space: select (several), Enter: apply as CVE filter. A full
+                  Space: select (several), Ctrl-N: clear the selection,
+                  Enter: apply as CVE filter (nothing selected: remove it). A full
                   CVE ID that is in no result: Enter looks it up at OSV (known?
                   which Debian/Ubuntu/Alpine packages, fixed in?)
   Esc             leave the input field
@@ -2642,10 +2643,15 @@ class App(object):
             if not vis and ps_data.CVE_ID_RE.match(typed):
                 self._cvepick_lookup(typed)             # in no result: ask OSV (the selection stays)
                 return
-            if not p["sel"]:
-                self.message("No CVE selected - Space selects, Esc cancels", True)
-                return
             name = self.selected_name()
+            if not p["sel"]:
+                # nothing selected: the CVE filter is removed
+                self.filter.set("*")
+                self.cvepick = None
+                self.focus = "table"
+                self.reselect(name)
+                self.message("CVE filter removed - all CVEs shown (severity: %s)" % MIN_SEV[self.minsev][0])
+                return
             self.filter.set(", ".join(sorted(p["sel"], key=ps_vulndb._vt)))
             self.cvepick = None
             self.focus = "table"
@@ -2659,6 +2665,8 @@ class App(object):
         elif k == "\x01":                       # Ctrl-A: all/none of the visible
             ids = set(c["cve"] for c in vis)
             p["sel"] = (p["sel"] - ids) if ids <= p["sel"] else (p["sel"] | ids)
+        elif k == "\x0e":                       # Ctrl-N: nothing selected (also hidden ones)
+            p["sel"] = set()
         elif k == curses.KEY_DOWN:
             p["cur"] += 1
         elif k == curses.KEY_UP:
@@ -2715,8 +2723,9 @@ class App(object):
             if len(vis) > body:
                 self.put(y + 2, x + w - 16, "[%d-%d/%d]" % (p["top"] + 1, min(len(vis), p["top"] + body), len(vis)),
                          A["dim"])
-        self.put(y + h - 2, x + 2, "Space: select  Ctrl-A: all/none  type: filter (ID, package, text)  "
-                 "Enter: apply as CVE filter (unknown CVE ID: look it up at OSV)  Esc: cancel", A["dim"], w - 4)
+        self.put(y + h - 2, x + 2, "Space: select  Ctrl-A: all/none shown  Ctrl-N: clear selection  type: filter  "
+                 "Enter: apply (nothing selected: remove the CVE filter; unknown CVE ID: ask OSV)  Esc: cancel",
+                 A["dim"], w - 4)
         self.cursor = None
 
     def _cvepick_lookup_lines(self, typed):
