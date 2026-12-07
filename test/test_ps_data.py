@@ -290,5 +290,16 @@ class SearchFields(unittest.TestCase):
         self.assertFalse(D.search_matcher("079")("cve-2026-9079"))
 
 
+class ContainerColumn(unittest.TestCase):
+    def test_cell(self):
+        self.assertEqual(D.container_cell({}), "-")
+        up = {"location": "docker:a", "status": "Up 2 days"}
+        old = {"location": "docker:b"}                  # scan before 1.4.0: no status
+        off = {"location": "docker:c", "status": "Exited (0) 5 days ago"}
+        self.assertEqual(D.container_cell({"containers": [up, old]}), "2")
+        self.assertEqual(D.container_cell({"containers": [up, off]}), "1 +1 stopped")
+        self.assertEqual(D.container_cell({"containers": [off]}), "0 +1 stopped")
+
+
 if __name__ == "__main__":
     unittest.main()

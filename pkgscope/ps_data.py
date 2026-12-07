@@ -266,6 +266,21 @@ def stopped_containers(row):
             for c in sorted(cs, key=lambda c: c.get("location", "")) if is_stopped(c)]
 
 
+def container_count(row):
+    """-> (running, stopped) containers of a host (host table column)."""
+    cs = (row or {}).get("containers") or []
+    stopped = sum(1 for c in cs if is_stopped(c))
+    return len(cs) - stopped, stopped
+
+
+def container_cell(row):
+    """Host table: '3', '3 +1 stopped', '0 +2 stopped' or '-' (none)."""
+    run, stop = container_count(row)
+    if not run and not stop:
+        return "-"
+    return "%d +%d stopped" % (run, stop) if stop else "%d" % run
+
+
 # --- CVE list (F4) and lookup of unknown CVEs ---------------------------------------
 
 CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.I)

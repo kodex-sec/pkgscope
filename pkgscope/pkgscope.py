@@ -51,7 +51,7 @@ DISTROS = [
 KNOWN_OS = RHEL_FAMILY | SUSE_FAMILY | {"debian", "ubuntu"}
 MIN_SEV = [("all", "UNKNOWN"), ("low+", "LOW"), ("medium+", "MEDIUM"),
            ("high+", "HIGH"), ("critical only", "CRITICAL")]
-SORTS = ["Target", "CVEs", "Packages", "OS"]
+SORTS = ["Target", "OS", "Containers", "Packages", "CVEs"]      # order of the table columns
 SORT_ALIASES = {"Version": "Packages", "Host": "Target"}   # saved by older versions
 CVE_SORTS = ["CVSS", "Package", "CVEs", "Severity"]   # CVE tab (o with the focus in the tab)
 TABS = ["CVEs", "Host packages", "Containers/images", "Files/processes", "Notes"]
@@ -135,8 +135,9 @@ View
                   CVE detail (Enter) shows both
   v               vulnerable only on/off: hides hosts without CVEs and
                   unaffected packages (default: off = everything is shown)
-  o               sort order of the host table (target, CVEs, packages, OS); with
-                  the focus in the CVE tab: its order (CVSS - highest first,
+  o               sort order of the host table, in the order of its
+                  columns: target, OS, containers, packages, CVEs; with the
+                  focus in the CVE tab: its order (CVSS - highest first,
                   package name, number of CVEs, severity)
   D               distribution overview (ecosystems, vulnerable hosts)
 
@@ -621,6 +622,12 @@ class App(object):
                 out.sort(key=lambda r: (ps_vulndb._vt(self.version_str(r, short=True)), r["minion"]))
         elif s == "OS":
             out.sort(key=lambda r: (r.get("os", ""), r["minion"]))
+        elif s == "Containers":
+            # most running containers first, then the stopped ones
+            def nctr(r):
+                run, stop = ps_data.container_count(r)
+                return (-run, -stop, r["minion"])
+            out.sort(key=nctr)
         else:
             out.sort(key=lambda r: r["minion"])
         return out
@@ -1394,9 +1401,11 @@ class App(object):
         w_os = min(28, max([2] + [len(r.get("os", "")) for r in rows]))
         w_st = 10
         w_cve = 22
-        w_ver = max(10, W - (w_min + w_os + w_st + w_cve + 9))
+        w_ctr = max(10, max([0] + [len(ps_data.container_cell(r)) for r in rows]))
+        w_ver = max(10, W - (w_min + w_os + w_st + w_ctr + w_cve + 11))
         ver_head = "PACKAGES" if self.component() == "*" else "VERSIONS"
-        cols = [("TARGET", w_min), ("OS", w_os), ("STATUS", w_st), (ver_head, w_ver), ("CVEs  (C/H/M/L)", w_cve)]
+        cols = [("TARGET", w_min), ("OS", w_os), ("STATUS", w_st), ("CONTAINERS", w_ctr), (ver_head, w_ver),
+                ("CVEs  (C/H/M/L)", w_cve)]
         x = 1
         for name, w in cols:
             self.put(y, x, name.ljust(w), self.A["head"], w)
@@ -1422,8 +1431,9 @@ class App(object):
             st_attr = self.A["ok"] if st == "FOUND" else (self.A["err"] if st in ("ERROR", "STALE") else self.A["dim"])
             ver = self.version_str(r, bare=True) if not r.get("error") else r["error"]
             cell, cattr = self.cve_cell(r["minion"])
+            ctr = ps_data.container_cell(r) if not r.get("error") else ""
             vals = [(r["minion"], base), (r.get("os", ""), base), (st, base if selected else st_attr),
-                    (ver, base), (cell, base if selected and self.focus == "table" else cattr)]
+                    (ctr, base if selected or ctr != "-" else self.A["dim"]), (ver, base), (cell, base if selected and self.focus == "table" else cattr)]
             x = 1
             for (v, a), (_, w) in zip(vals, cols):
                 self.put(yy, x, str(v)[:w].ljust(w), a, w)
