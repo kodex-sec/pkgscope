@@ -123,6 +123,13 @@ search. Quote patterns in the shell (`'*'`, `'php*'`).
   script in the Salt file server - update it. For hosts that are still too
   large, raise the limit in `/etc/salt/master`, e.g.
   `max_event_size: 4194304`, and restart the master.
+- **Log:** `log/pkgscope.log` in the program directory (setting "Log file";
+  rotated at 5 MB). It records every scanned host (status, size of the
+  result), every CVE check (number of queries, matches, duration) and the
+  memory of the process; when the memory grows by 100 MB or more it also
+  names the work in progress. If pkgscope ends without a message ("Killed":
+  the kernel stopped it because memory ran out), the last lines show what
+  it was doing. "Log every OSV/NVD request" adds each request.
 
 ### Selecting hosts
 

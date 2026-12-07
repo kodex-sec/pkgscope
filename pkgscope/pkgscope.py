@@ -34,6 +34,7 @@ import ps_backend  # noqa: E402
 import ps_config   # noqa: E402
 import ps_vulndb   # noqa: E402
 import ps_data     # noqa: E402
+import ps_log      # noqa: E402
 from ps_vulndb import SEV_LABEL, SEV_RANK  # noqa: E402
 
 VERSION = "1.0.0"
@@ -2278,9 +2279,11 @@ class App(object):
         ("value", "http_timeout", "Timeout per CVE query (seconds)", "int"),
         ("value", "cache_ttl_hours", "Keep CVE answers (hours)", "int"),
         ("head", None, "", None),
-        ("head", None, "Storage (scan results: now, CVE cache: from the next start)", None),
+        ("head", None, "Storage (scan results: now, CVE cache and log: from the next start)", None),
         ("value", "results_dir", "Scan results (empty = results/ in the program directory)", "dir"),
         ("value", "cache_dir", "CVE cache (empty = cache/ in the program directory)", "dir"),
+        ("value", "log_dir", "Log file pkgscope.log (empty = log/ in the program directory)", "dir"),
+        ("flag", "log_debug", "Log every OSV/NVD request (from the next start)", None),
         ("head", None, "", None),
         ("note", None, "OSV ecosystems per distribution and CPE names for the NVD ('ecosystems', 'cpe'): "
                        "in the config file", None),
@@ -3453,10 +3456,20 @@ def main():
     locale.setlocale(locale.LC_ALL, "")
     os.environ.setdefault("ESCDELAY", "25")
 
+    ps_log.setup(cfg, VERSION)
+
     def run(scr):
         App(scr, cfg, args).loop()
 
-    curses.wrapper(run)
+    try:
+        curses.wrapper(run)
+    except KeyboardInterrupt:
+        ps_log.log.info("---- ended by Ctrl-C, memory %s", ps_log.mem_text())
+        raise
+    except BaseException:
+        ps_log.log.exception("---- crashed, memory %s", ps_log.mem_text())
+        raise
+    ps_log.log.info("---- ended, memory %s", ps_log.mem_text())
     return 0
 
 

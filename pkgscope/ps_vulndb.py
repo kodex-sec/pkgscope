@@ -12,6 +12,7 @@
 import collections
 import hashlib
 import json
+import logging
 import math
 import os
 import queue
@@ -26,6 +27,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 import ps_config
+from ps_log import log, activity, mem_text
 
 SEVERITIES = ["UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
 SEV_RANK = dict((s, i) for i, s in enumerate(SEVERITIES))
@@ -201,15 +203,24 @@ class Http(object):
             body = json.dumps(data).encode("utf-8")
             hdr["Content-Type"] = "application/json"
         delay = 2.0
+        what = "%s %s" % ("POST" if body is not None else "GET", url.split("?")[0])
         for attempt in range(retries + 1):
             req = urllib.request.Request(url, data=body, headers=hdr)
+            t0 = time.time()
             try:
                 resp = self.opener.open(req, timeout=self.timeout)
                 try:
-                    return json.loads(resp.read().decode("utf-8"))
+                    raw = resp.read()
                 finally:
                     resp.close()
+                dt = time.time() - t0
+                # large or slow answers are worth a line (memory, network)
+                lvl = logging.INFO if len(raw) > 2 * 1024 * 1024 or dt > 10 else logging.DEBUG
+                log.log(lvl, "%s: %d bytes in %.1fs (%d queries), memory %s", what, len(raw), dt,
+                        len(data.get("queries") or []) if isinstance(data, dict) else 1, mem_text())
+                return json.loads(raw.decode("utf-8"))
             except urllib.error.HTTPError as e:
+                log.warning("%s: HTTP %s (attempt %d)", what, e.code, attempt + 1)
                 if e.code in (429, 500, 502, 503, 504) and attempt < retries:
                     time.sleep(delay)
                     delay *= 2
@@ -220,6 +231,7 @@ class Http(object):
                     msg = str(e)
                 raise HttpError(e.code, msg)
             except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
+                log.warning("%s: %s (attempt %d)", what, getattr(e, "reason", e), attempt + 1)
                 if attempt < retries:
                     time.sleep(delay)
                     delay *= 2
@@ -389,6 +401,7 @@ class OSV(object):
             if e.code == 404:
                 return None
             raise
+        v = compact_osv(v)
         self.cache.put("osvv", vid, v)
         return v
 
@@ -477,8 +490,10 @@ class OSV(object):
                     self.bad_ecos.add(eco)
                     raise EcosystemUnknown(eco)
                 raise
-            vulns.extend(r.get("vulns") or [])
+            # compact at once: full records of e.g. kernel packages are huge
+            vulns.extend(compact_osv(v) for v in (r.get("vulns") or []))
             token = r.get("next_page_token")
+            del r
             if not token:
                 break
         for v in vulns:
@@ -789,11 +804,16 @@ class CveChecker(object):
                 cur = self.results.get(row["minion"])
                 if cur:
                     cur["state"] = "running"
+            t0 = time.time()
             try:
-                matches, notes, ecos, failed = self.check_row(row, comp)
+                with activity("CVE check %s" % row["minion"]):
+                    matches, notes, ecos, failed = self.check_row(row, comp)
+                log.info("CVE check %s: %d matches%s in %.0fs, memory %s", row["minion"], len(matches),
+                         (", %d queries failed" % failed) if failed else "", time.time() - t0, mem_text())
                 res = {"state": "incomplete" if failed else "done", "matches": matches, "notes": notes,
                        "ecos": ecos, "checked": time.time()}
             except Exception as e:  # pragma: no cover - protects the UI thread
+                log.exception("CVE check %s failed", row["minion"])
                 res = {"state": "error", "matches": [], "notes": ["CVE check failed: %s" % e], "ecos": [],
                    "checked": time.time()}
             with self.lock:
@@ -872,15 +892,19 @@ class CveChecker(object):
         def do(task):
             kind, params, ctxs = task
             try:
-                if kind == "osv":
-                    eco, name, ver = params
-                    vulns = self.osv.query(eco, name, ver)
-                    entries = []
-                    for v in vulns:
-                        entries.extend(osv_entries(v, eco, ctxs[0]["names"]))
+                with activity("%s %s: %s" % (row["minion"], kind.upper(), " ".join(str(x) for x in params))):
+                    if kind == "osv":
+                        eco, name, ver = params
+                        vulns = self.osv.query(eco, name, ver)
+                        if len(vulns) > 500:
+                            log.info("%s: OSV %s %s %s has %d vulnerabilities", row["minion"], eco, name, ver,
+                                     len(vulns))
+                        entries = []
+                        for v in vulns:
+                            entries.extend(osv_entries(v, eco, ctxs[0]["names"]))
+                        return task, entries, None
+                    entries = self.nvd.by_cpe(*params)
                     return task, entries, None
-                entries = self.nvd.by_cpe(*params)
-                return task, entries, None
             except EcosystemUnknown as e:
                 return task, [], "OSV does not know the ecosystem '%s' (adjust config: ecosystems)" % e
             except HttpError as e:
@@ -889,8 +913,12 @@ class CveChecker(object):
         # Many packages (e.g. component '*'): fetch the vuln IDs in batches
         # instead of one request per package and ecosystem
         osv_keys = [k[1:] for k in tasks if k[0] == "osv"]
+        log.info("CVE check %s: %d findings, %d containers, %d queries (%s), memory %s", row["minion"],
+                 len(row.get("findings") or []), len(row.get("containers") or []), len(tasks),
+                 ", ".join(all_ecos) or "-", mem_text())
         if len(osv_keys) > 1:
-            self.osv.prefetch(osv_keys)
+            with activity("%s: OSV batch of %d queries" % (row["minion"], len(osv_keys))):
+                self.osv.prefetch(osv_keys)
 
         merged = {}
         failed = 0

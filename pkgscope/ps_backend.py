@@ -22,6 +22,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import ps_config
+from ps_log import log, activity, mem_text
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAKE_SALT = os.path.join(REPO, "test", "fake-salt")
@@ -39,6 +40,18 @@ def unpack_line(line):
 
 def parse_return(minion, ret):
     """Salt return of one minion (cmd.script dict or error text) -> row."""
+    row = _parse_return(minion, ret)
+    out = ret.get("stdout") or "" if isinstance(ret, dict) else ""
+    if row.get("error"):
+        log.warning("scan %s: %s", minion, row["error"][:300])
+    else:
+        log.info("scan %s: %s, %d findings, %d containers, %d bytes%s, memory %s", minion, row.get("status"),
+                 len(row.get("findings") or []), len(row.get("containers") or []), len(out),
+                 " (compressed)" if GZ_PREFIX in out else "", mem_text())
+    return row
+
+
+def _parse_return(minion, ret):
     row = {
         "minion": minion, "status": "ERROR", "os": "", "os_id": "", "os_version_id": "",
         "os_like": "", "versions": [], "findings": [], "notes": [], "counts": {},
@@ -824,7 +837,9 @@ def load_deep(cfg):
 def save_data(cfg, component, target, rows, cve_results, saved=None):
     """Write a result; it stays until the next scan of the same component and
     target replaces it. -> path"""
-    cve, texts = _pack_cve(cve_results)
+    log.info("saving %s / %s: %d hosts, memory %s", component, target, len(rows), mem_text())
+    with activity("saving the result %s / %s" % (component, target)):
+        cve, texts = _pack_cve(cve_results)
     data = {"format": 2, "component": component, "target": target, "saved": saved or time.time(),
             "rows": rows, "cve": cve, "cve_texts": texts}
     name = _result_name(component, target)

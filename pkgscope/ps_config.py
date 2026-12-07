@@ -70,6 +70,10 @@ DEFAULTS = {
     "cache_dir": "",                        # OSV/NVD answers (expire after cache_ttl_hours);
                                             # empty = cache/ in the program directory
                                             # (fallback: ~/.cache/pkgscope if not writable)
+    "log_dir": "",                          # log file pkgscope.log (scans, CVE checks, memory);
+                                            # empty = log/ in the program directory
+                                            # (fallback: ~/.cache/pkgscope/log if not writable)
+    "log_debug": False,                     # also every OSV/NVD request
     "results_dir": "",                      # scan results; empty = results/ in the program
                                             # directory (fallback: <cache_dir>/results if not writable).
                                             # They are kept until the next scan of the same

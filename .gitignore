@@ -8,3 +8,4 @@ cache/
 # CSV exports (e / E) are written to the current directory
 pkgscope_cves_*
 pkgscope_packages_*
+log/

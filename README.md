@@ -145,7 +145,7 @@ salt/pkgscope/                for the Salt file server
 test/fake-salt                stand-in for the salt CLI (testing without a Salt master)
 test/test_ps_data.py          unit tests of the data logic
 hosts.csv.example             host list for ssh
-results/, cache/              scan results and CVE answers (created at runtime, not in git)
+results/, cache/, log/        scan results, CVE answers and the log (created at runtime, not in git)
 ```
 
 ## Documentation
