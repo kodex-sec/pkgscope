@@ -80,8 +80,10 @@ Search
                   files, programs, processes, systemd units, container
                   ENV/files - shown in tab 4. STATUS then shows the result;
                   hosts where neither the packages nor the deep search found
-                  the name (NOT_FOUND) are hidden, weak hints (HINTS_ONLY,
-                  e.g. the name in a command line) are dimmed
+                  the name are hidden (NOT_FOUND, and HINTS_ONLY: only weak
+                  hints such as the name in a command line). The result
+                  also counts for Pkg searches that cover the name
+                  (ghostscript: also ghostscrip*, ghostscrip, *script)
   F7              the same on all hosts of the target (tab 4 of every host);
                   deep search results are saved and shown again at the next
                   start (the last search of each host) until the next full
@@ -580,10 +582,10 @@ class App(object):
                 hidden["d"] = hidden.get("d", 0) + 1
                 continue
             # Pkg search: only hosts where the name was found - in the
-            # packages or by the deep search (F6/F7), also while it runs, with
-            # weak hints (HINTS_ONLY, dimmed) or when it failed (row_status)
-            deep_hit = self.view() and (self.deep.get(r["minion"]) or {}).get("comp") == self.view()
-            if self.view() and not r.get("error") and self.row_status(r) == "NOT_FOUND":
+            # packages or by the deep search (F6/F7), also while it runs or
+            # when it failed; weak hints only (HINTS_ONLY) do not count
+            deep_hit = bool(self.deep_for(r))
+            if self.view() and not r.get("error") and self.row_status(r) in ("NOT_FOUND", "HINTS_ONLY"):
                 hidden["p"] = hidden.get("p", 0) + 1
                 continue
             if f:
@@ -636,6 +638,17 @@ class App(object):
             out.sort(key=lambda r: r["minion"])
         return out
 
+    def deep_for(self, r):
+        """The deep search (F6/F7) of host r that belongs to the Pkg search:
+        searched for the same name or one the search covers (a deep search
+        for ghostscript also counts for ghostscrip*, ghostscrip, *script).
+        -> {"comp", "run", "row"} or None."""
+        v = self.view()
+        d = self.deep.get(r["minion"]) if v else None
+        if not d or not d.get("comp"):
+            return None
+        return d if d["comp"] == v or self._matcher(v)(d["comp"]) else None
+
     def row_status(self, r):
         """STATUS of a host. With a Pkg search: the result for the searched
         name - the full scan says FOUND on every host (it found packages),
@@ -649,8 +662,8 @@ class App(object):
         vm = self.view_match(r)
         if vm and (vm[0] or vm[1]):
             return "FOUND"
-        d = self.deep.get(r["minion"]) or {}
-        if d.get("comp") == v:
+        d = self.deep_for(r)
+        if d:
             if d.get("row"):
                 return d["row"].get("status") or "?"
             run = d.get("run")
@@ -1458,8 +1471,7 @@ class App(object):
             ver = self.version_str(r, bare=True) if not r.get("error") else r["error"]
             cell, cattr = self.cve_cell(r["minion"])
             ctr = ps_data.container_cell(r) if not r.get("error") else ""
-            name_a = self.A["dim"] if st == "HINTS_ONLY" and not selected else base    # weak hints only
-            vals = [(r["minion"], name_a), (r.get("os", ""), base), (st, base if selected else st_attr),
+            vals = [(r["minion"], base), (r.get("os", ""), base), (st, base if selected else st_attr),
                     (ctr, base if selected or ctr != "-" else self.A["dim"]), (ver, base), (cell, base if selected and self.focus == "table" else cattr)]
             x = 1
             for (v, a), (_, w) in zip(vals, cols):
@@ -1944,12 +1956,12 @@ class App(object):
             self.deep[row["minion"]] = {"comp": comp, "run": run, "row": row, "time": time.time()}
             self.deep_dirty = True
             if not all_hosts:
-                st = (self.row_status(self.rows().get(row["minion"]) or row) if self.view() == comp
-                      else row.get("status", ""))
+                full = self.rows().get(row["minion"]) or row
+                st = self.row_status(full) if self.deep_for(full) else row.get("status", "")
                 self.message("Deep search for '%s' on '%s': %s%s" % (
                     comp, row["minion"], st,
                     " - hidden by the Pkg search (empty the Pkg field to list all hosts)"
-                    if st == "NOT_FOUND" and self.view() == comp else ""), st == "ERROR")
+                    if st in ("NOT_FOUND", "HINTS_ONLY") and self.deep_for(full) else ""), st == "ERROR")
         run.on_row = on_row
         for m in hosts:
             self.deep[m] = {"comp": comp, "run": run}

@@ -31,7 +31,7 @@
 # (other users' rootless containers, /proc/*/maps, protected directories).
 # =============================================================================
 
-SCRIPT_VERSION="1.5.0"
+SCRIPT_VERSION="1.5.1"
 
 # ----------------------------------------------------------------------------
 # Defaults
@@ -608,6 +608,9 @@ check_processes() {
         if matches "${exe##*/}" || matches "$comm" || matches "${argv0##*/}"; then
             hit=process
         elif matches "$args"; then
+            # pkgscope itself: the salt call on the master (cmd.script
+            # .../pkgscope-check.sh <name>) and the console UI - no find
+            [[ "$args" == *pkgscope-check* || "$args" == *pkgscope.py* ]] && continue
             hit=process_args
         fi
         [[ -z "$hit" ]] && continue
