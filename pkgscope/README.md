@@ -116,9 +116,13 @@ search. Quote patterns in the shell (`'*'`, `'php*'`).
   (`hidden: 2 by v (vulnerable only)`), the CVE tab the number of CVEs below
   the severity setting.
 - A host with a few thousand packages returns roughly 0.5 MB via Salt. Salt
-  trims returns above `max_event_size` on the master (default 1 MB). For
-  hosts with very many packages or containers, raise it in
-  `/etc/salt/master`, e.g. `max_event_size: 4194304`.
+  trims returns above `max_event_size` on the master (default 1 MB); the
+  host then shows the error "result larger than Salt's max_event_size".
+  The check script 1.5.0 and later compresses results above 400 KB (about
+  6-7 times smaller), so this should only happen with an older copy of the
+  script in the Salt file server - update it. For hosts that are still too
+  large, raise the limit in `/etc/salt/master`, e.g.
+  `max_event_size: 4194304`, and restart the master.
 
 ### Selecting hosts
 

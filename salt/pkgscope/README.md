@@ -55,7 +55,12 @@ main process and `*_VERSION` variables. Files, processes, units,
 images and stopped containers are not checked in this mode. The JSON output
 is compact (no `detail`/`version_full`, `source` only if it differs from the
 package name) so that a host with thousands of packages stays well below
-Salt's `max_event_size`.
+Salt's `max_event_size` (default 1 MB; a larger return arrives only as
+`VALUE_TRIMMED`). A result above about 400 KB - e.g. a host with many
+containers - is also gzip-compressed and base64-encoded into one line
+`PKGSCOPE-GZ:<data>` (about 6-7 times smaller), unless the output goes to a
+terminal. pkgscope decodes it; by hand:
+`sed 's/^PKGSCOPE-GZ://' | base64 -d | gunzip`.
 
 For an overview of all minions with CVE matching and CSV export
 (key `e`) see [pkgscope](../../pkgscope/README.md).

@@ -31,13 +31,14 @@
 # (other users' rootless containers, /proc/*/maps, protected directories).
 # =============================================================================
 
-SCRIPT_VERSION="1.4.0"
+SCRIPT_VERSION="1.5.0"
 
 # ----------------------------------------------------------------------------
 # Defaults
 # ----------------------------------------------------------------------------
 NAME=""
 OUTPUT="text"          # text | json | summary
+GZIP_ABOVE=400000      # -o json: compress a larger result (see the end)
 DEEP=0                 # 1 = search the whole file system
 DO_FILES=1
 DO_CONTAINERS=1
@@ -1441,7 +1442,25 @@ else
     build_versions
 fi
 case "$OUTPUT" in
-    json)    output_json "$STATUS" ;;
+    json)
+        # A large result (many containers with thousands of packages) would
+        # exceed Salt's max_event_size (default 1 MB) and arrive as
+        # VALUE_TRIMMED: then it is sent gzip-compressed and base64-encoded
+        # in one line 'PKGSCOPE-GZ:<data>' (about a tenth of the size).
+        # Decode by hand: sed 's/^PKGSCOPE-GZ://' | base64 -d | gunzip
+        # Not on a terminal, and only when gzip and base64 exist.
+        if [[ -t 1 ]] || ! command -v gzip >/dev/null 2>&1 || ! command -v base64 >/dev/null 2>&1; then
+            output_json "$STATUS"
+        else
+            JSON_OUT=$(output_json "$STATUS")
+            if [[ ${#JSON_OUT} -gt $GZIP_ABOVE ]]; then
+                printf 'PKGSCOPE-GZ:'
+                printf '%s\n' "$JSON_OUT" | gzip -9 | base64 | tr -d '\n'
+                printf '\n'
+            else
+                printf '%s\n' "$JSON_OUT"
+            fi
+        fi ;;
     summary) output_summary "$STATUS" ;;
     *)       output_text "$STATUS" ;;
 esac

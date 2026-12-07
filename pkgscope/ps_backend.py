@@ -3,8 +3,10 @@
 Results arrive per minion as soon as each one returns
 (salt --out=json without --static), so the UI updates live.
 """
+import base64
 import csv
 import fnmatch
+import gzip
 import hashlib
 import json
 import os
@@ -16,12 +18,23 @@ import socket
 import subprocess
 import threading
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import ps_config
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAKE_SALT = os.path.join(REPO, "test", "fake-salt")
+
+
+GZ_PREFIX = "PKGSCOPE-GZ:"      # large result of the check script (1.5.0+): gzip + base64
+
+
+def unpack_line(line):
+    """JSON text of a result line: as it is, or 'PKGSCOPE-GZ:<base64 gzip>'."""
+    if line.startswith(GZ_PREFIX):
+        return gzip.decompress(base64.b64decode(line[len(GZ_PREFIX):])).decode("utf-8")
+    return line
 
 
 def parse_return(minion, ret):
@@ -40,14 +53,19 @@ def parse_return(minion, ret):
         # last line that looks like JSON
         for line in reversed(stdout.splitlines()):
             line = line.strip()
-            if line.startswith("{"):
+            if line.startswith("{") or line.startswith(GZ_PREFIX):
                 try:
-                    res = json.loads(line)
-                except ValueError:
+                    res = json.loads(unpack_line(line))
+                except (ValueError, OSError, EOFError, zlib.error):
                     res = None
                 break
     if not res:
         err = (ret.get("stderr") or stdout or "").strip()
+        if "VALUE_TRIMMED" in stdout or "VALUE_TRIMMED" in err:
+            row["error"] = ("result larger than Salt's max_event_size (default 1 MB) - Salt cut it off. "
+                            "Update the check script in the Salt file server (1.5.0 compresses large "
+                            "results) or raise max_event_size in the master config")
+            return row
         row["error"] = ("retcode=%s %s" % (ret.get("retcode"), err[:300])).strip()
         return row
     for k in ("status", "os", "os_id", "os_version_id", "os_like", "kernel", "versions",
