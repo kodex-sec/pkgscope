@@ -42,10 +42,16 @@ distribution against known CVEs. For an overview see the
  HIGH       8.1  CVE-2025-13837   3.12.13-2.el10_2        rpm:python3       Important: ...
 ```
 
-The host table shows per host: OS, scan status, CONTAINERS (running
+The host table shows per host: OS, STATUS, CONTAINERS (running
 containers, `+n stopped` for stopped ones that are listed but not read,
 `-` none), PACKAGES (number of packages, with a Pkg search the matching
 versions) and the CVEs by severity.
+
+STATUS is the state of the scan (`FOUND`, `ERROR`, `STALE` ...). With a
+Pkg search it answers whether the searched name is on the host: `FOUND`
+when its packages or the deep search (F6/F7) found it, otherwise the
+result of the deep search (`HINTS_ONLY`, `NOT_FOUND`), `SEARCHING` while
+it runs.
 
 ## Requirements
 

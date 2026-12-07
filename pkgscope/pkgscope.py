@@ -633,6 +633,28 @@ class App(object):
             out.sort(key=lambda r: r["minion"])
         return out
 
+    def row_status(self, r):
+        """STATUS of a host. With a Pkg search: the result for the searched
+        name - the full scan says FOUND on every host (it found packages),
+        which is no answer to 'is nginx there?'. FOUND when the packages or
+        the deep search (F6/F7) found it, else the status of the deep search
+        (HINTS_ONLY, NOT_FOUND, ERROR), SEARCHING while it runs."""
+        st = r.get("status", "")
+        v = self.view()
+        if not v or r.get("error"):
+            return st
+        vm = self.view_match(r)
+        if vm and (vm[0] or vm[1]):
+            return "FOUND"
+        d = self.deep.get(r["minion"]) or {}
+        if d.get("comp") == v:
+            if d.get("row"):
+                return d["row"].get("status") or "?"
+            run = d.get("run")
+            if run and run.state in ("starting", "running"):
+                return "SEARCHING"
+        return "NOT_FOUND"
+
     def version_str(self, r, short=False, bare=False):
         """bare: package count without the word 'packages' (table column
         PACKAGES); the CSV export keeps '1567 packages'."""
@@ -986,11 +1008,11 @@ class App(object):
                 for r in rows:
                     st, ms, _ = self.cve_of(r["minion"])
                     if not ms:
-                        w.writerow([r["minion"], r.get("os", ""), r.get("status", ""), "",
+                        w.writerow([r["minion"], r.get("os", ""), self.row_status(r), "",
                                     self.version_str(r), "", "", "", "", "", "", "", "",
                                     r.get("error") or ("no known CVEs" if st == "done" else (st or "not checked"))])  # incomplete: says so
                     for m in ms:
-                        w.writerow([r["minion"], r.get("os", ""), r.get("status", ""), m.get("scope", ""),
+                        w.writerow([r["minion"], r.get("os", ""), self.row_status(r), m.get("scope", ""),
                                     ", ".join(m.get("packages", [])), m.get("installed", ""), m["cve"],
                                     m.get("severity", ""), m.get("score") if m.get("score") is not None else "",
                                     ", ".join(m.get("fixed", [])), ", ".join(m.get("advisories", [])),
@@ -1428,7 +1450,7 @@ class App(object):
             base = self.A["sel"] if selected and self.focus == "table" else (curses.A_BOLD if selected else 0)
             if selected:
                 self.put(yy, 0, " " * W, base)
-            st = r.get("status", "")
+            st = self.row_status(r)
             st_attr = self.A["ok"] if st == "FOUND" else (self.A["err"] if st in ("ERROR", "STALE") else self.A["dim"])
             ver = self.version_str(r, bare=True) if not r.get("error") else r["error"]
             cell, cattr = self.cve_cell(r["minion"])
