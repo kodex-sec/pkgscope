@@ -88,6 +88,8 @@ Search
                   deep search results are saved and shown again at the next
                   start (the last search of each host) until the next full
                   scan (R) or rescan (r) of the host
+  X               delete deep search results without a new scan: of the
+                  selected host (y) or of all hosts (a)
   t               enter target: globs (*, pod*, web?1), several separated by
                   comma or space (web*,db01), L@a,b; with Salt also compound
                   targets (G@os_family:Debian). While typing, the shown
@@ -1477,9 +1479,17 @@ class App(object):
             for (v, a), (_, w) in zip(vals, cols):
                 self.put(yy, x, str(v)[:w].ljust(w), a, w)
                 x += w + 2
+        # shown hosts of the list: at the right end of the tab line below
+        # (draw_tabs); when the tabs fill it, in the header instead of
+        # '(C/H/M/L)' - never over the column names
         total = len(rows)
-        if total > body:
-            self.put(y, W - 12, "%d-%d/%d" % (self.top + 1, min(total, self.top + body), total), self.A["dim"])
+        page = ("%d-%d/%d" % (self.top + 1, min(total, self.top + body), total)) if total > body else ""
+        tabs_w = 2 + sum(len(" %d %s " % (i + 1, t)) + 1 for i, t in enumerate(TABS))
+        self._page = page if tabs_w + len(page) + 4 <= W else ""
+        if page and not self._page:
+            x_cve = sum(w + 2 for _, w in cols[:-1]) + 1
+            self.put(y, x_cve, "CVEs".ljust(w_cve), self.A["head"], w_cve)
+            self.put(y, max(x_cve + 5, W - len(page) - 1), page, self.A["dim"])
 
     def draw_tabs(self, y, W):
         self.hline(y, 0, W, self.A["dim"])
@@ -1491,6 +1501,9 @@ class App(object):
                 a |= curses.A_UNDERLINE
             self.put(y, x, label, a)
             x += len(label) + 1
+        page = getattr(self, "_page", "")
+        if page:
+            self.put(y, W - len(page) - 3, " %s " % page, self.A["dim"])
 
     @staticmethod
     def container_images(r):
@@ -1629,7 +1642,7 @@ class App(object):
     KEY_BAR = [
         [("p:Pkg", 0), ("t/F3:Target", 0), ("f/F4:CVE filter", 0), ("d:Distro", 2),
          ("s:Severity", 0), ("v:Vulnerable", 1), ("o:Sort", 3)],
-        [("r:Rescan host", 0), ("R:Full scan", 0), ("F6/F7:Deep search", 0), ("c:CVE check", 0),
+        [("r:Rescan host", 0), ("R/F5:Full scan", 0), ("F6/F7:Deep search", 0), ("c:CVE check", 0),
          ("e/E:Export", 1), ("S:Settings", 2), ("?:Help", 0), ("q:Quit", 0)],
     ]
 
@@ -1953,6 +1966,9 @@ class App(object):
 
         def on_row(row, comp=comp, run=run):
             # worker thread: one host done - its result replaces the old one
+            # (not when it was deleted with X meanwhile)
+            if (self.deep.get(row["minion"]) or {}).get("run") is not run:
+                return
             self.deep[row["minion"]] = {"comp": comp, "run": run, "row": row, "time": time.time()}
             self.deep_dirty = True
             if not all_hosts:
@@ -1982,6 +1998,43 @@ class App(object):
             self.deep.pop(m, None)
             self.deep_dirty = True
 
+    def ask_delete_deep(self):
+        """X: delete deep search results (tab 4, saved in deep-searches.json)
+        without a new scan - of the selected host or of all hosts."""
+        if not self.deep:
+            self.message("No deep search results to delete")
+            return
+        comps = {}
+        for d in self.deep.values():
+            comps[d.get("comp", "?")] = comps.get(d.get("comp", "?"), 0) + 1
+        what = ", ".join("'%s' (%d host%s)" % (c, n, "" if n == 1 else "s") for c, n in sorted(comps.items()))
+        n_all = len(self.deep)
+        m = self.selected_name()
+        all_cb = lambda: self.delete_deep(list(self.deep))
+        if m in self.deep and n_all > 1:
+            self.ask("Delete deep search results?",
+                     ["y: of the selected host '%s' (search '%s')" % (m, self.deep[m].get("comp", "?")),
+                      "a: of all %d hosts - %s" % (n_all, what),
+                      "The full scan stays; hosts found only by the deep search are hidden again."],
+                     lambda: self.delete_deep([m]), {"a": ("all hosts", all_cb)})
+        else:
+            self.ask("Delete deep search results?",
+                     ["Of %s: %s" % ("'%s'" % m if m in self.deep else "all %d hosts" % n_all, what),
+                      "The full scan stays; hosts found only by the deep search are hidden again."],
+                     (lambda: self.delete_deep([m])) if m in self.deep else all_cb)
+
+    def delete_deep(self, hosts):
+        """Remove the deep search results of hosts; a search still running
+        is cancelled when none of its hosts is kept."""
+        gone = [self.deep.pop(m) for m in hosts if m in self.deep]
+        for run in set(d["run"] for d in gone if d.get("run")):
+            if run.state in ("starting", "running") and \
+                    not any(d.get("run") is run for d in list(self.deep.values())):
+                run.cancel()
+        self.message("Deep search results deleted (%s)" % (
+            "'%s'" % hosts[0] if len(hosts) == 1 else "%d hosts" % len(gone)))
+        self.save_deep()                # a failure replaces the message
+
     def save_deep(self):
         """Keep the finished deep searches (one per host) for the next start."""
         self.deep_dirty = False
@@ -2008,7 +2061,7 @@ class App(object):
             L.append(("Deep search for '%s' failed: %s   (F6: again)" % (d["comp"], err[:200]), A["err"], None))
             return
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(d.get("time") or 0))
-        L.append(("Deep search for '%s' on this host (%s, status %s)   F6: again, F7: all hosts"
+        L.append(("Deep search for '%s' on this host (%s, status %s)   F6: again, F7: all hosts, X: delete"
                   % (d["comp"], when, row.get("status", "")), A["dim"], None))
         self.file_process_lines(L, row, d["comp"])
 
@@ -2898,9 +2951,10 @@ class App(object):
                          "a fix exists - they cannot be looked up by CVE ID.", A["dim"])]
         return L
 
-    def ask(self, title, lines, cb):
-        """Yes/no question; cb() runs on y / j / Enter."""
-        self.confirm = {"title": title, "lines": lines, "cb": cb}
+    def ask(self, title, lines, cb, extra=None):
+        """Yes/no question; cb() runs on y / j / Enter. extra: more answers
+        {key: (label, cb)}, e.g. {"a": ("all hosts", fn)}."""
+        self.confirm = {"title": title, "lines": lines, "cb": cb, "extra": extra or {}}
 
     def draw_confirm(self):
         H, W = self.scr.getmaxyx()
@@ -2911,7 +2965,8 @@ class App(object):
         self._box(y, x, h, w, c["title"])
         for i, line in enumerate(c["lines"]):
             self.put(y + 1 + i, x + 3, line.ljust(w - 6), 0, w - 6)
-        self.put(y + h - 2, x + 3, "y / Enter: yes      n / Esc: no".ljust(w - 6), self.A["field_f"] | curses.A_BOLD, w - 6)
+        keys = "y / Enter: yes      " + "".join("%s: %s      " % (k, v[0]) for k, v in sorted(c.get("extra", {}).items()))
+        self.put(y + h - 2, x + 3, (keys + "n / Esc: no").ljust(w - 6), self.A["field_f"] | curses.A_BOLD, w - 6)
 
     def ask_recheck_cves(self, clear_cache=False):
         """c / C: the CVE check of all hosts can take minutes - ask first."""
@@ -2959,6 +3014,8 @@ class App(object):
             c, self.confirm = self.confirm, None
             if k in ("y", "Y", "j", "J") or is_enter(k):
                 c["cb"]()
+            elif k in c.get("extra", {}):
+                c["extra"][k][1]()
             else:
                 self.message("Cancelled")
             return True
@@ -3107,6 +3164,8 @@ class App(object):
             self.open_settings()
         elif k == "x":
             self.cancel_scan()
+        elif k == "X":
+            self.ask_delete_deep()
         elif k == "l":
             self.load_saved()
         elif k in ("c", "C"):

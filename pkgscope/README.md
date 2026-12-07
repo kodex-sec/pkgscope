@@ -27,6 +27,7 @@ distribution against known CVEs. For an overview see the
    every host is saved (`results/deep-searches.json`) and shown again at the
    next start, until a new full scan (`R`) or rescan (`r`) of the host
    returns - then it is removed (a host that does not respond keeps it).
+   `X` deletes it without a new scan (selected host or all hosts).
    Software found this way is not covered by the CVE check.
 5. **Export** - `E` writes the package list (as in tabs 2 and 3), `e` the CVEs.
 
@@ -285,6 +286,7 @@ The UI says "host" for both backends; with Salt a host is a minion.
 | Enter (in Pkg/target) | Pkg: search in the full scan of the target (no new scan); target: the shown hosts are already filtered while typing (`len` or `*ovo` finds `lenovo01`; `L@` lists match exact names); Enter only loads the saved full scan of the target, or scans it once, if the shown scan does not contain it (e.g. it was a scan of `web*` only) |
 | `F6` | deep search for the Pkg name on the selected host only (files, processes, systemd units, container ENV/layers) - shown in tab 4, the full scan stays |
 | `F7` | deep search for the Pkg name on all hosts of the target - shown in tab 4 of every host, the full scan stays; the last deep search of each host is saved |
+| `X` | delete deep search results without a new scan: of the selected host (`y`) or of all hosts (`a`); the full scan stays |
 | `R` / `F5` | new full scan of the target (replaces the saved result) |
 | `S` | settings page, saved in `~/.config/pkgscope/config.json` - **Connection**: salt, ssh, local or fake, hosts file, Salt command, check script in the Salt file server, ssh command with options (chosen at the first start, changed here); **Containers**: check containers, look into them (exec), rootless containers of the users; **Deep search**: call found programs with `--version`, search image layers, file search on/off, whole file system, which directories (defaults can be switched off, own paths added), network file systems (NFS, CIFS, sshfs) on/off; **Limits**: timeout per host, per command, of the file search, ssh hosts in parallel, Salt batch size; **Display**: severity, vulnerable only, sort order, sort order of the CVE tab, target at start, how long messages stay above the key list (default 5 s) - applied at once; **CVE check**: automatically after a scan on/off; **CVE sources**: OSV on/off, OSV API URL, NVD on/off, NVD API URL, NVD API key, proxy, timeout per query, cache hours (from the next start; the URLs are the only internet addresses pkgscope contacts); **Storage**: scan results and CVE cache directories. Options given on the command line (`--backend`, `--no-cve` ...) apply to that run only and are not saved from this page. Space/Enter changes a line, `s` saves, `r` resets everything to the defaults |
 | `l` | load the saved result for component and target |
