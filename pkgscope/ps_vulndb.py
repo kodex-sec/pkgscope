@@ -9,6 +9,7 @@
 - Upstream versions without a distribution package (container images such as
   python:3.12, self-compiled in /usr/local) against the NVD via CPE.
 """
+import collections
 import hashlib
 import json
 import math
@@ -226,22 +227,84 @@ class Http(object):
                 raise HttpError(0, "Connection failed: %s" % getattr(e, "reason", e))
 
 
+_SEV_KEYS = ("severity", "urgency", "priority")
+
+
+def compact_osv(v):
+    """An OSV record reduced to the fields pkgscope uses (IDs, texts, severity,
+    affected packages with their fixed versions). Drops above all the lists of
+    every affected version, which make records 5 times larger on average
+    (kernel records by megabytes). Idempotent."""
+    if not isinstance(v, dict) or v.get("_compact"):
+        return v
+    out = {k: v[k] for k in ("id", "aliases", "upstream", "related", "withdrawn", "summary", "published",
+                             "severity") if v.get(k)}
+    out["_compact"] = 1
+    if v.get("details"):
+        out["details"] = v["details"][:6000]
+    refs = [r.get("url") for r in (v.get("references") or []) if isinstance(r, dict) and r.get("url")][:20]
+    if refs:
+        out["references"] = [{"url": u} for u in refs]
+    ds = v.get("database_specific")
+    if isinstance(ds, dict) and ds.get("severity"):
+        out["database_specific"] = {"severity": ds["severity"]}
+    aff = []
+    for a in v.get("affected") or []:
+        pk = a.get("package") or {}
+        x = {"package": {"ecosystem": pk.get("ecosystem", ""), "name": pk.get("name", "")}}
+        rs = [{"events": [e for e in (r.get("events") or []) if "fixed" in e]} for r in a.get("ranges") or []]
+        rs = [r for r in rs if r["events"]]
+        if rs:
+            x["ranges"] = rs
+        for f in ("ecosystem_specific", "database_specific"):
+            d = a.get(f)
+            if isinstance(d, dict):
+                d = dict((k, d[k]) for k in _SEV_KEYS if d.get(k))
+                if d:
+                    x[f] = d
+        aff.append(x)
+    if aff:
+        out["affected"] = aff
+    return out
+
+
 class DiskCache(object):
+    # Records stay in memory while the program runs. Without a limit a check
+    # of many hosts with containers of several distributions needed
+    # gigabytes until the process was killed: OSV records are compacted
+    # (compact_osv, about 10 KB each in memory) and only the most recently
+    # used ones are kept, the others are read from disk again. The query
+    # results (lists of IDs) are small.
+    MEM_LIMIT = {"osvv": 6000, "nvd": 500}
+    # stored values pass through these (also old cache files when read)
+    TRANSFORM = {"osvv": compact_osv}
+
     def __init__(self, base, ttl_hours):
         self.base = base
         self.ttl = float(ttl_hours) * 3600
-        self.mem = {}
+        self.mem = {}           # ns -> OrderedDict key -> value (oldest first)
         self.lock = threading.Lock()
+
+    def _remember(self, ns, key, v):
+        """Keep the value in memory; a limited namespace drops its least
+        recently used entry. Call with the lock held."""
+        d = self.mem.setdefault(ns, collections.OrderedDict())
+        d[key] = v
+        d.move_to_end(key)
+        limit = self.MEM_LIMIT.get(ns)
+        if limit and len(d) > limit:
+            d.popitem(last=False)
 
     def _path(self, ns, key):
         h = hashlib.sha1(key.encode("utf-8")).hexdigest()
         return os.path.join(self.base, ns, h[:2], h + ".json")
 
     def get(self, ns, key):
-        k = (ns, key)
         with self.lock:
-            if k in self.mem:
-                return self.mem[k]
+            d = self.mem.get(ns)
+            if d is not None and key in d:
+                d.move_to_end(key)
+                return d[key]
         p = self._path(ns, key)
         try:
             if time.time() - os.path.getmtime(p) > self.ttl:
@@ -250,13 +313,17 @@ class DiskCache(object):
                 v = json.load(fh)
         except (OSError, IOError, ValueError):
             return None
+        if ns in self.TRANSFORM:
+            v = self.TRANSFORM[ns](v)
         with self.lock:
-            self.mem[k] = v
+            self._remember(ns, key, v)
         return v
 
     def put(self, ns, key, value):
+        if ns in self.TRANSFORM:
+            value = self.TRANSFORM[ns](value)
         with self.lock:
-            self.mem[(ns, key)] = value
+            self._remember(ns, key, value)
         p = self._path(ns, key)
         try:
             d = os.path.dirname(p)
@@ -464,6 +531,26 @@ def _osv_severity(v, eco, names):
     return text, score, vector          # text: the distribution's rating (or None)
 
 
+# Texts of a record (summary, details, references), shared by all its matches:
+# every host and container with the package would otherwise hold its own copy
+# (thousands of copies of up to 6 KB on hosts with many containers).
+_TEXTS = {}
+_TEXTS_LOCK = threading.Lock()
+
+
+def _record_texts(v):
+    vid = v.get("id", "")
+    with _TEXTS_LOCK:
+        t = _TEXTS.get(vid)
+    if t is None:
+        summary = " ".join((v.get("summary") or (v.get("details") or "").strip().split("\n")[0]).split())
+        t = (summary[:300], (v.get("details") or "")[:6000],
+             [r.get("url") for r in (v.get("references") or []) if r.get("url")][:20])
+        with _TEXTS_LOCK:
+            t = _TEXTS.setdefault(vid, t)
+    return t
+
+
 def osv_entries(v, eco, names):
     """One OSV record -> one entry per CVE."""
     if v.get("withdrawn"):
@@ -476,13 +563,13 @@ def osv_entries(v, eco, names):
         if i and not i.startswith("CVE-") and i not in advisories:
             advisories.append(i)
     text, score, vector = _osv_severity(v, eco, names)
-    summary = " ".join((v.get("summary") or (v.get("details") or "").strip().split("\n")[0]).split())
+    summary, details, refs = _record_texts(v)
     base = {
         "advisories": advisories, "severity": text or score_to_sev(score), "severity_distro": text,
         "score": score, "vector": vector,
-        "fixed": _osv_fixed(v, eco, names), "summary": summary[:300],
-        "details": (v.get("details") or "")[:6000], "published": v.get("published", ""),
-        "refs": [r.get("url") for r in (v.get("references") or []) if r.get("url")][:20],
+        "fixed": _osv_fixed(v, eco, names), "summary": summary,
+        "details": details, "published": v.get("published", ""),
+        "refs": refs,
         "source": "OSV", "eco": eco,
     }
     out = []

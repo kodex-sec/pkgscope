@@ -1,0 +1,49 @@
+"""Unit tests for ps_vulndb (memory use of the CVE cache)."""
+
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pkgscope"))
+
+import ps_vulndb as V  # noqa: E402
+
+REC = {
+    "id": "RLSA-2026:1", "aliases": ["CVE-2026-1"], "summary": "Important: x", "details": "d" * 9000,
+    "published": "2026-01-01", "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+    "references": [{"type": "WEB", "url": "https://example.org/%d" % i} for i in range(30)],
+    "affected": [{"package": {"ecosystem": "Rocky Linux:9", "name": "x", "purl": "pkg:rpm/x"},
+                  "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "0:1.2-3.el9"}]}],
+                  "versions": ["1.%d" % i for i in range(5000)],
+                  "ecosystem_specific": {"severity": "Important", "other": "y" * 1000}}],
+}
+
+
+class CompactRecords(unittest.TestCase):
+    def test_same_entries(self):
+        full = V.osv_entries(REC, "Rocky Linux:9", ["x"])
+        small = V.osv_entries(V.compact_osv(REC), "Rocky Linux:9", ["x"])
+        self.assertEqual(full, small)
+        self.assertEqual(small[0]["fixed"], ["1.2-3.el9"])
+        self.assertEqual(small[0]["severity_distro"], "HIGH")
+
+    def test_drops_version_lists(self):
+        c = V.compact_osv(REC)
+        self.assertNotIn("versions", c["affected"][0])
+        self.assertIs(V.compact_osv(c), c)          # idempotent
+
+
+class MemoryLimit(unittest.TestCase):
+    def test_lru(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = V.DiskCache(d, 24)
+            c.MEM_LIMIT = {"osvv": 2}
+            for i in range(3):
+                c.put("osvv", "k%d" % i, {"id": "k%d" % i})
+            self.assertEqual(list(c.mem["osvv"]), ["k1", "k2"])
+            self.assertEqual(c.get("osvv", "k0")["id"], "k0")      # read from disk again
+
+
+if __name__ == "__main__":
+    unittest.main()
