@@ -137,7 +137,8 @@ search. Quote patterns in the shell (`'*'`, `'php*'`).
   `max_event_size: 4194304`, and restart the master.
 - **Log:** `log/pkgscope.log` in the program directory (setting "Log file";
   rotated at 5 MB). It records every scanned host (status, size of the
-  result), every CVE check (number of queries, matches, duration) and the
+  result), the loading of saved results (size, duration), every CVE check
+  (number of queries, matches, duration) and the
   memory of the process; when the memory grows by 100 MB or more it also
   names the work in progress. If pkgscope ends without a message ("Killed":
   the kernel stopped it because memory ran out), the last lines show what

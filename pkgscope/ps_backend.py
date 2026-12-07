@@ -873,11 +873,26 @@ def save_results(cfg, run, cve_results):
     return save_data(cfg, run.component, run.target, run.snapshot(), cve_results)
 
 
+def result_info(cfg, component, target):
+    """Saved result without reading it: -> {"path", "size", "mtime"} or None.
+    (A full scan of many hosts is tens of MB - reading it only to see
+    whether it exists doubled the start time.)"""
+    path = _result_path(cfg, component, target)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return {"path": path, "size": st.st_size, "mtime": st.st_mtime}
+
+
 def load_results(cfg, component, target):
     path = _result_path(cfg, component, target)
     if not os.path.isfile(path):
         return None
+    t0 = time.time()
     with open(path) as fh:
         data = json.load(fh)
     _unpack_cve(data.get("cve"), data.pop("cve_texts", None))
+    log.info("loaded %s: %d hosts, %.1f MB in %.1f s, memory %s", os.path.basename(path),
+             len(data.get("rows") or {}), os.path.getsize(path) / 1048576.0, time.time() - t0, mem_text())
     return data

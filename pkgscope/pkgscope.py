@@ -331,7 +331,7 @@ class App(object):
         elif args.run and not args.component:
             # no arguments: show the saved full scan of the default target, if any
             try:
-                if ps_backend.load_results(self.cfg, "*", self.target.text.strip() or "*"):
+                if ps_backend.result_info(self.cfg, "*", self.target.text.strip() or "*"):
                     self.load_saved(comp="*")
             except Exception:
                 pass
@@ -713,14 +713,30 @@ class App(object):
     def message(self, text, err=False):
         self.msg, self.msg_err, self.msg_t = text, err, time.time()
 
+    def busy(self, text):
+        """Show text at once, before work that blocks the screen (loading a
+        large result): the message line, or at the start a plain screen."""
+        self.message(text)
+        try:
+            self.draw()
+            self.scr.refresh()
+        except Exception:
+            try:
+                self.scr.erase()
+                H, W = self.scr.getmaxyx()
+                self.scr.addstr(H // 2, max(0, (W - len(text)) // 2), text[:W - 1])
+                self.scr.refresh()
+            except curses.error:
+                pass
+
     def _hint_saved(self):
         try:
-            d = ps_backend.load_results(self.cfg, self.comp.text.strip(), self.target.text.strip() or "*")
+            d = ps_backend.result_info(self.cfg, self.comp.text.strip(), self.target.text.strip() or "*")
         except Exception:
             d = None
         if d:
             self.message("Saved result from %s available - press 'l' to load, Enter loads, R scans again"
-                         % time.strftime("%Y-%m-%d %H:%M", time.localtime(d.get("saved", 0))))
+                         % time.strftime("%Y-%m-%d %H:%M", time.localtime(d["mtime"])))
 
     def start_search(self, comp=None):
         """Scan the target: comp '*' = full scan (all packages), otherwise the
@@ -882,7 +898,7 @@ class App(object):
             self.view_message()
             return
         try:
-            if ps_backend.load_results(self.cfg, "*", tgt):
+            if ps_backend.result_info(self.cfg, "*", tgt):
                 self.load_saved(comp="*")
                 return
         except Exception:
@@ -910,10 +926,16 @@ class App(object):
             comp = "*"
             text = self.comp.text.strip()
             try:
-                if not ps_backend.load_results(self.cfg, "*", tgt) and text not in ("", "*"):
+                if not ps_backend.result_info(self.cfg, "*", tgt) and text not in ("", "*"):
                     comp = text
             except Exception:
                 pass
+        info = ps_backend.result_info(self.cfg, comp, tgt)
+        if info and info["size"] > 2 * 1024 * 1024:
+            # tens of MB take seconds - say so before the screen stands still
+            self.busy("Loading the saved %s of '%s' (%.0f MB, from %s) ..." % (
+                "full scan" if comp == "*" else "deep search for '%s'" % comp, tgt, info["size"] / 1048576.0,
+                time.strftime("%Y-%m-%d %H:%M", time.localtime(info["mtime"]))))
         try:
             d = ps_backend.load_results(self.cfg, comp, tgt)
         except Exception as e:
