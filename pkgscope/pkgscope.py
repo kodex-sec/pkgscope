@@ -78,7 +78,10 @@ Search
                   packages and CVEs. Empty or * = everything
   F6              deep search for the Pkg name on the selected host only:
                   files, programs, processes, systemd units, container
-                  ENV/files - shown in tab 4, the host table stays as it is
+                  ENV/files - shown in tab 4. STATUS then shows the result;
+                  hosts where neither the packages nor the deep search found
+                  the name (NOT_FOUND) are hidden, weak hints (HINTS_ONLY,
+                  e.g. the name in a command line) are dimmed
   F7              the same on all hosts of the target (tab 4 of every host);
                   deep search results are saved and shown again at the next
                   start (the last search of each host) until the next full
@@ -576,13 +579,13 @@ class App(object):
             elif dset is not None and oid not in dset:
                 hidden["d"] = hidden.get("d", 0) + 1
                 continue
-            # F6 deep search for the searched name on this host: stays listed
+            # Pkg search: only hosts where the name was found - in the
+            # packages or by the deep search (F6/F7), also while it runs, with
+            # weak hints (HINTS_ONLY, dimmed) or when it failed (row_status)
             deep_hit = self.view() and (self.deep.get(r["minion"]) or {}).get("comp") == self.view()
-            if self.view() and not r.get("error") and not deep_hit:
-                vm = self.view_match(r)
-                if not vm[0] and not vm[1]:
-                    hidden["p"] = hidden.get("p", 0) + 1
-                    continue
+            if self.view() and not r.get("error") and self.row_status(r) == "NOT_FOUND":
+                hidden["p"] = hidden.get("p", 0) + 1
+                continue
             if f:
                 # CVE filter: only hosts with a CVE whose ID or advisory ID
                 # matches the text - at any severity; with a Pkg search only
@@ -1455,7 +1458,8 @@ class App(object):
             ver = self.version_str(r, bare=True) if not r.get("error") else r["error"]
             cell, cattr = self.cve_cell(r["minion"])
             ctr = ps_data.container_cell(r) if not r.get("error") else ""
-            vals = [(r["minion"], base), (r.get("os", ""), base), (st, base if selected else st_attr),
+            name_a = self.A["dim"] if st == "HINTS_ONLY" and not selected else base    # weak hints only
+            vals = [(r["minion"], name_a), (r.get("os", ""), base), (st, base if selected else st_attr),
                     (ctr, base if selected or ctr != "-" else self.A["dim"]), (ver, base), (cell, base if selected and self.focus == "table" else cattr)]
             x = 1
             for (v, a), (_, w) in zip(vals, cols):
@@ -1939,6 +1943,13 @@ class App(object):
             # worker thread: one host done - its result replaces the old one
             self.deep[row["minion"]] = {"comp": comp, "run": run, "row": row, "time": time.time()}
             self.deep_dirty = True
+            if not all_hosts:
+                st = (self.row_status(self.rows().get(row["minion"]) or row) if self.view() == comp
+                      else row.get("status", ""))
+                self.message("Deep search for '%s' on '%s': %s%s" % (
+                    comp, row["minion"], st,
+                    " - hidden by the Pkg search (empty the Pkg field to list all hosts)"
+                    if st == "NOT_FOUND" and self.view() == comp else ""), st == "ERROR")
         run.on_row = on_row
         for m in hosts:
             self.deep[m] = {"comp": comp, "run": run}

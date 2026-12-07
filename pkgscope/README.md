@@ -51,7 +51,10 @@ STATUS is the state of the scan (`FOUND`, `ERROR`, `STALE` ...). With a
 Pkg search it answers whether the searched name is on the host: `FOUND`
 when its packages or the deep search (F6/F7) found it, otherwise the
 result of the deep search (`HINTS_ONLY`, `NOT_FOUND`), `SEARCHING` while
-it runs.
+it runs. A Pkg search lists only the hosts with a find: `NOT_FOUND` hosts
+are hidden (counted in the status line), `HINTS_ONLY` hosts - weak hints
+such as the name in a command line - are dimmed. Empty the Pkg field to
+list all hosts.
 
 ## Requirements
 
