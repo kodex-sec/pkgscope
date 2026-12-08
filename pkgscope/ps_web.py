@@ -548,8 +548,8 @@ def serve(pk, cfg, listen, target, version, cert=None, key=None):
     for u in urls(host, port, scheme):
         print("  %s?token=%s" % (u, token))
     if not local_only(host):
-        print("Other machines need the port open in the firewall of this host (e.g. "
-              "firewall-cmd --add-port=%d/tcp, ufw allow %d/tcp)." % (port, port))
+        print("Firewall: open port %d/tcp on this host (where pkgscope runs) so the other machines can "
+              "connect, e.g. firewall-cmd --add-port=%d/tcp or ufw allow %d/tcp." % (port, port, port))
     print("Ctrl-C ends it.", flush=True)
     log.info("web view on %s:%d (%s), target %s, results %s", host, port, scheme, target,
              ps_config.short_path(ps_backend.results_dirs(cfg)[0]))

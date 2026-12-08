@@ -120,8 +120,9 @@ view can be bookmarked or sent to someone who has the token.
 `127.0.0.1` only. `*:PORT` listens on all interfaces (or give one address
 or host name, `pkgscope.example.com:8765`); the start then prints the
 address with the host name (FQDN) and the IP. The port has to be open in
-the host's firewall (`firewall-cmd --add-port=8765/tcp --permanent`,
-`ufw allow 8765/tcp`).
+the firewall of the host where pkgscope runs, not on the machines with the
+browser (`firewall-cmd --add-port=8765/tcp --permanent`, `ufw allow
+8765/tcp`).
 
 From other machines it always runs over https - the token and the results
 (your hosts' packages and vulnerabilities) never go over the network in
