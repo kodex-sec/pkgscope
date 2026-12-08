@@ -9,3 +9,8 @@ cache/
 pkgscope_cves_*
 pkgscope_packages_*
 log/
+
+# TLS certificates and keys (web view)
+*.pem
+*.key
+*.crt

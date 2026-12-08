@@ -83,10 +83,71 @@ cd pkgscope/pkgscope
 ./pkgscope.py php -t 'G@os_family:RedHat' --batch 20
 ./pkgscope.py openssl --check-args='--no-exec'
 ./pkgscope.py '*' -t 'L@web01,web02'   # all installed packages on two minions
+./pkgscope.py --web '*:8765'           # web view in the browser, from other machines (https)
+./pkgscope.py --web 8765               # web view, this host only (http://127.0.0.1:8765/)
 ```
 
 Values for `--check-args` that start with `-` need the `=` form
 (`--check-args='--deep'`), otherwise they are read as a pkgscope option.
+
+### Web view (`--web`)
+
+```bash
+./pkgscope.py --web 8765                  # this host only: http://127.0.0.1:8765/
+./pkgscope.py --web 8765 -t 'web*'        # the saved full scan of web*
+./pkgscope.py --web '*:8765'              # from other machines: https://<host name>:8765/
+```
+
+Shows the saved full scan of the target in the browser: the host table
+with Pkg, Target and CVE filter, severity, distribution, sort order and
+"vulnerable only", the five detail tabs, CVE and package details (click)
+and both CSV exports. The filters, STATUS and the tab contents come from
+the console UI's own code, so both show the same.
+
+It is read only: no scan, no deep search, no CVE check, nothing is saved.
+Scans keep running in the console; the page loads a newer result file and
+new deep search results by itself (checked on every request, the page asks
+every minute). CVE data is shown as saved - the console renews it when it
+loads the result.
+
+**Access.** The start prints the address(es) with a token
+(`/?token=...`); the browser then keeps the token in a cookie for 30 days.
+A new token is made at every start; a fixed one for bookmarks can be set
+with the config key `web_token`. The filters are kept in the address, so a
+view can be bookmarked or sent to someone who has the token.
+
+**From other machines.** Without an address the server listens on
+`127.0.0.1` only. `*:PORT` listens on all interfaces (or give one address
+or host name, `pkgscope.example.com:8765`); the start then prints the
+address with the host name (FQDN) and the IP. The port has to be open in
+the host's firewall (`firewall-cmd --add-port=8765/tcp --permanent`,
+`ufw allow 8765/tcp`).
+
+From other machines it always runs over https - the token and the results
+(your hosts' packages and vulnerabilities) never go over the network in
+clear text. At the first start PkgScope creates a self-signed certificate
+for the host name and its IP addresses with the `openssl` command
+(`~/.config/pkgscope/web-cert.pem` and `web-key.pem`, readable by the owner
+only) and uses it from then on; it is made again only when it expires
+(after 825 days) - delete both files to make a new one, e.g. after the
+host name changed. The start prints its SHA-256 fingerprint: the browser
+warns once about the unknown certificate, compare the fingerprint and
+accept it.
+
+Without the browser warning: a certificate of your internal CA for the host
+name, given with `--web-cert FILE` (PEM, with the key in it or in
+`--web-key FILE`) or once in `~/.config/pkgscope/config.json`:
+
+```json
+{"web_cert": "/etc/pki/tls/certs/saltmaster.pem", "web_key": "/etc/pki/tls/private/saltmaster.key"}
+```
+
+`--web 8765` (this host only) stays plain http, with no certificate; from
+another machine it can then be reached through an ssh tunnel
+(`ssh -L 8765:127.0.0.1:8765 saltmaster`, then open the printed URL on your
+workstation).
+
+Keys in the page: up/down host, left/right or 1-5 tab, `/` Pkg field.
 
 ### The full scan (`*`)
 
@@ -205,7 +266,8 @@ need Salt.
 ### Unit tests
 
 The data logic (`ps_data.py`: counting per package version, CVE tab rows,
-running kernel, containers) has tests with made-up data:
+running kernel, containers), the CVE check and the web view have tests with
+made-up data:
 
 ```bash
 python3 -m unittest discover -s test      # from the repository root
@@ -393,6 +455,8 @@ Loaded in this order: `/etc/pkgscope.json`,
 | `osv_url`, `nvd_url` | API addresses (settings page `S`), default `https://api.osv.dev/v1` and `https://services.nvd.nist.gov/rest/json/cves/2.0` - e.g. for an internal mirror |
 | `min_severity` | initial severity filter: `UNKNOWN` (= all), `LOW`, `MEDIUM`, `HIGH` (default), `CRITICAL` |
 | `severity_source` | where the severity (labels, colours, counts, filter) comes from: `cvss` (default; derived from the CVSS score - 9.0+ critical, 7.0+ high, 4.0+ medium - or, without a score, the distribution's rating) or `distro` (the distribution's rating, e.g. Debian urgency, Red Hat impact; without one from the score). Distributions often rate lower than the CVSS score, e.g. Debian `low` for an issue with CVSS 9.8 that is not exploitable in its build |
+| `web_token` | fixed access token of the web view (`--web`); empty = a new random one at every start |
+| `web_cert`, `web_key` | TLS certificate and key (PEM) of the web view, as `--web-cert` / `--web-key` (default from other machines: a self-signed one made at the first start) |
 | `only_vulnerable` | start with "vulnerable only" (key `v`): hide hosts without CVEs and unaffected packages (default `false`) |
 | `include_related_packages` | also check packages such as `python3-requests` |
 | `ecosystems` | distribution → OSV ecosystem(s); key `rhel:10` takes precedence over `rhel` |

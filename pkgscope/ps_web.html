@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PkgScope</title>
+<style>
+:root {
+  --bg: #f7f8fa; --panel: #ffffff; --text: #1d2330; --muted: #6b7280; --line: #dfe3ea;
+  --accent: #2459c9; --sel: #dbe7ff; --head: #0f6b7a;
+  --crit: #a3159a; --high: #c62828; --med: #a86400; --low: #2e7d32; --ok: #2e7d32; --err: #c62828;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171c; --panel: #1b1f26; --text: #dde3ec; --muted: #8b93a1; --line: #2c323c;
+    --accent: #7aa7ff; --sel: #24365a; --head: #5cc6d6;
+    --crit: #e879f9; --high: #ff6b6b; --med: #f0b44c; --low: #6fcf7a; --ok: #6fcf7a; --err: #ff6b6b;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+       font: 14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px;
+         padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+header h1 { font-size: 17px; margin: 0; }
+header .ro { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; }
+#loaded { color: var(--muted); font-size: 13px; flex: 1; min-width: 200px; }
+header .exports { display: flex; gap: 8px; }
+a.btn, button { font: inherit; font-size: 13px; color: var(--accent); background: none; cursor: pointer;
+                border: 1px solid var(--line); border-radius: 5px; padding: 3px 10px; text-decoration: none; }
+a.btn:hover, button:hover { border-color: var(--accent); }
+.bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 10px 16px; }
+.bar label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.bar input[type=text] { font: 13px var(--mono); width: 150px; padding: 4px 6px; color: var(--text);
+                        background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
+.bar input[type=text]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.bar select { font: inherit; font-size: 13px; color: var(--text); background: var(--panel);
+              border: 1px solid var(--line); border-radius: 4px; padding: 3px 4px; }
+#status { padding: 0 16px 8px; font-size: 13px; color: var(--muted); }
+#error { margin: 0 16px 8px; color: var(--err); font-weight: 600; }
+.wrap { padding: 0 16px; }
+.tablebox { max-height: 42vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+table { border-collapse: collapse; width: 100%; font: 13px var(--mono); }
+th { position: sticky; top: 0; background: var(--panel); color: var(--head); text-align: left; font-weight: 600;
+     padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; cursor: pointer; user-select: none; }
+th.sorted::after { content: " \25BE"; }
+td { padding: 3px 10px; white-space: nowrap; border-bottom: 1px solid var(--line); }
+td.pk { white-space: normal; min-width: 160px; }
+tbody tr { cursor: pointer; }
+tbody tr:hover { background: color-mix(in srgb, var(--sel) 50%, transparent); }
+tbody tr.sel { background: var(--sel); }
+td.st-FOUND { color: var(--ok); } td.st-ERROR, td.st-STALE { color: var(--err); }
+td.st-NOT_FOUND, td.st-HINTS_ONLY, td.st-SEARCHING { color: var(--muted); }
+.empty { padding: 14px; color: var(--muted); font-family: var(--mono); font-size: 13px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 14px 0 0; }
+.tabs button { border-radius: 5px 5px 0 0; border-bottom: none; color: var(--text); }
+.tabs button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.tabs .sp { flex: 1; }
+.tabs label { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+.detail { border: 1px solid var(--line); border-radius: 0 6px 6px 6px; background: var(--panel);
+          padding: 8px 0; margin-bottom: 24px; overflow-x: auto; min-height: 120px; }
+.detail div { font: 13px/1.45 var(--mono); white-space: pre; padding: 0 12px; }
+.detail div.click { cursor: pointer; }
+.detail div.click:hover { background: var(--sel); }
+.title { font-weight: 700; }
+.head { color: var(--head); font-weight: 600; }
+.dim { color: var(--muted); }
+.ok { color: var(--ok); } .err { color: var(--err); font-weight: 600; } .bold { font-weight: 700; }
+.CRITICAL { color: var(--crit); font-weight: 700; } .HIGH { color: var(--high); font-weight: 600; }
+.MEDIUM { color: var(--med); } .LOW { color: var(--low); } .UNKNOWN { color: var(--muted); }
+dialog { width: min(1000px, calc(100vw - 32px)); max-height: 85vh; padding: 0; border: 1px solid var(--line);
+         border-radius: 8px; background: var(--panel); color: var(--text); }
+dialog::backdrop { background: rgba(0, 0, 0, .45); }
+dialog .dh { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px;
+             border-bottom: 1px solid var(--line); font-weight: 700; }
+dialog pre { margin: 0; padding: 12px 14px; font: 13px/1.45 var(--mono); white-space: pre-wrap;
+             overflow: auto; max-height: calc(85vh - 50px); }
+dialog a { color: var(--accent); }
+.hint { font-size: 12px; color: var(--muted); padding: 0 16px 16px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>PkgScope</h1><span class="ro">read only</span>
+  <span id="loaded">loading ...</span>
+  <span class="exports">
+    <a class="btn" id="exp-cves" href="#">Export CVEs</a>
+    <a class="btn" id="exp-pkgs" href="#">Export packages</a>
+  </span>
+</header>
+<div class="bar">
+  <label title="php: a word starts with it; php* / *php / pyth?n: pattern">Pkg <input type="text" id="pkg" placeholder="*" spellcheck="false"></label>
+  <label title="host names in the loaded scan: web, web*, *01, several separated by comma">Target <input type="text" id="target" placeholder="*" spellcheck="false"></label>
+  <label title="CVE or advisory ID: CVE-2026-1234, 2026-1234, RHSA-2026:, CVE-2026-*; several separated by comma">CVE <input type="text" id="cve" placeholder="*" spellcheck="false"></label>
+  <label>Severity <select id="sev"></select></label>
+  <label>Distro <select id="distro"></select></label>
+  <label>Sort <select id="sort"></select></label>
+  <label><input type="checkbox" id="vuln"> vulnerable only</label>
+</div>
+<div id="error" hidden></div>
+<div id="status"></div>
+<div class="wrap">
+  <div class="tablebox">
+    <table>
+      <thead><tr>
+        <th data-sort="Target">TARGET</th><th data-sort="OS">OS</th><th>STATUS</th>
+        <th data-sort="Containers">CONTAINERS</th><th data-sort="Packages" id="pkghead">PACKAGES</th>
+        <th data-sort="CVEs">CVEs (C/H/M/L)</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="empty" id="norows" hidden>no host matches the filters</div>
+  </div>
+  <div class="tabs" id="tabs">
+    <span class="sp"></span>
+    <label id="cvesortbox">CVE order <select id="cvesort"></select></label>
+  </div>
+  <div class="detail" id="detail"></div>
+</div>
+<div class="hint">Keys: &uarr; &darr; host, &larr; &rarr; or 1-5 tab, / Pkg field. Click a package row in the CVE tab to show its CVEs, a CVE or package for its details.
+  New scans run in the console (pkgscope.py); this page loads a newer saved result by itself. PkgScope {{VERSION}}</div>
+<dialog id="pop"><div class="dh"><span id="poptitle"></span><button id="popclose">Close</button></div><pre id="poptext"></pre></dialog>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const S = { host: null, tab: 0, rows: [], init: false, open: [] };   // open: expanded package rows (CVE tab)
+const FIELDS = ["pkg", "target", "cve", "sev", "distro", "sort", "cvesort", "vuln"];
+
+function params(extra) {
+  const p = new URLSearchParams();
+  for (const k of FIELDS) {
+    const el = $(k);
+    p.set(k, el.type === "checkbox" ? (el.checked ? "1" : "0") : el.value);
+  }
+  p.set("tab", String(S.tab));
+  if (S.open.length) p.set("open", JSON.stringify(S.open));
+  for (const [k, v] of Object.entries(extra || {})) p.set(k, v);
+  return p;
+}
+
+function saveHash() {
+  const p = params();
+  p.delete("open");
+  if (S.host) p.set("host", S.host);
+  history.replaceState(null, "", "#" + p.toString());
+}
+
+function readHash() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  for (const k of FIELDS) {
+    if (!p.has(k)) continue;
+    const el = $(k);
+    if (el.type === "checkbox") el.checked = p.get(k) === "1"; else el.dataset.want = p.get(k);
+    if (el.tagName === "INPUT" && el.type === "text") el.value = p.get(k);
+  }
+  if (p.has("tab")) S.tab = parseInt(p.get("tab"), 10) || 0;
+  if (p.has("host")) S.host = p.get("host");
+  return p;
+}
+
+async function api(path, extra) {
+  const res = await fetch(path + "?" + params(extra).toString(), { credentials: "same-origin" });
+  if (res.status === 403) throw new Error("Access denied - open the address with ?token=... that pkgscope printed at the start.");
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || res.statusText);
+  return body;
+}
+
+function fillSelect(el, items, value) {
+  el.textContent = "";
+  for (const [label, val] of items) {
+    const o = document.createElement("option");
+    o.value = val; o.textContent = label;
+    el.appendChild(o);
+  }
+  el.value = value;
+}
+
+function initControls(st) {
+  const o = st.options, d = st.defaults;
+  const want = (el, dflt) => el.dataset.want !== undefined ? el.dataset.want : dflt;
+  fillSelect($("sev"), o.sev.map(([n, l]) => [n, l]), want($("sev"), d.sev));
+  fillSelect($("distro"), o.distro.map((n, i) => [n, String(i)]), want($("distro"), "0"));
+  fillSelect($("sort"), o.sort.map((n) => [n, n]), want($("sort"), d.sort));
+  fillSelect($("cvesort"), o.cvesort.map((n) => [n, n]), want($("cvesort"), d.cvesort));
+  if (!new URLSearchParams(location.hash.slice(1)).has("vuln")) $("vuln").checked = d.vuln === "1";
+  const tabs = $("tabs");
+  o.tabs.forEach((t, i) => {
+    const b = document.createElement("button");
+    b.textContent = (i + 1) + " " + t;
+    b.dataset.tab = i;
+    b.addEventListener("click", () => setTab(i));
+    tabs.insertBefore(b, tabs.querySelector(".sp"));
+  });
+  S.init = true;
+}
+
+function showError(msg) {
+  $("error").hidden = !msg;
+  $("error").textContent = msg || "";
+}
+
+async function loadState() {
+  let st;
+  try {
+    st = await api("/api/state");
+  } catch (e) { showError(e.message); return; }
+  showError(st.error);
+  if (!S.init) {
+    initControls(st);
+    st = await api("/api/state");        // again with the controls set
+  }
+  const L = st.loaded;
+  $("loaded").textContent = L.saved
+    ? `full scan of '${L.target}' from ${L.saved} - ${L.hosts} hosts, ${L.mb} MB (${L.file})`
+    : "no saved result loaded";
+  $("status").textContent = st.status.join("  |  ");
+  $("pkghead").textContent = st.pkg_head;
+  document.querySelectorAll("th[data-sort]").forEach((th) =>
+    th.classList.toggle("sorted", th.dataset.sort === $("sort").value));
+  S.rows = st.rows;
+  const tb = $("rows");
+  tb.textContent = "";
+  for (const r of st.rows) {
+    const tr = document.createElement("tr");
+    tr.dataset.host = r.minion;
+    const cells = [[r.minion, ""], [r.os, ""], [r.status, "st-" + r.status],
+                   [r.containers, r.containers === "-" ? "dim" : ""], [r.packages, r.error ? "pk err" : "pk"],
+                   [r.cves, r.cves_cls]];
+    for (const [text, cls] of cells) {
+      const td = document.createElement("td");
+      td.textContent = text;
+      if (cls) td.className = cls;
+      tr.appendChild(td);
+    }
+    tr.addEventListener("click", () => select(r.minion));
+    tb.appendChild(tr);
+  }
+  $("norows").hidden = st.rows.length > 0 || !L.saved;
+  if (!st.rows.some((r) => r.minion === S.host)) S.host = st.rows.length ? st.rows[0].minion : null;
+  markSelected();
+  await loadDetail();
+  saveHash();
+}
+
+function markSelected(scroll) {
+  for (const tr of $("rows").children) {
+    const on = tr.dataset.host === S.host;
+    tr.classList.toggle("sel", on);
+    if (on && scroll) tr.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function renderDetail(d) {
+  const box = $("detail");
+  box.textContent = "";
+  d.lines.forEach((ln, i) => {
+    const div = document.createElement("div");
+    div.textContent = ln.t || " ";
+    if (ln.c) div.className = ln.c;
+    if (ln.k) {
+      div.classList.add("click");
+      div.title = ln.k === "group" ? "show / hide the CVEs of this package" : "details";
+      div.addEventListener("click", () => ln.g ? toggleGroup(ln.g) : clickLine(i));
+    }
+    box.appendChild(div);
+  });
+}
+
+async function loadDetail() {
+  for (const b of $("tabs").querySelectorAll("button")) b.classList.toggle("on", +b.dataset.tab === S.tab);
+  $("cvesortbox").hidden = S.tab !== 0;
+  if (!S.host) { $("detail").textContent = ""; return; }
+  try {
+    renderDetail(await api("/api/detail", { host: S.host }));
+  } catch (e) { showError(e.message); }
+}
+
+async function toggleGroup(g) {
+  const key = JSON.stringify(g);
+  const n = S.open.findIndex((x) => JSON.stringify(x) === key);
+  if (n >= 0) S.open.splice(n, 1); else S.open.push(g);
+  const wtop = window.scrollY;
+  await loadDetail();
+  window.scrollTo(0, wtop);
+}
+
+async function clickLine(i) {
+  try {
+    const res = await api("/api/click", { host: S.host, line: String(i) });
+    if (res.popup) showPopup(res.popup);
+  } catch (e) { showError(e.message); }
+}
+
+function showPopup(p) {
+  $("poptitle").textContent = p.title;
+  const pre = $("poptext");
+  pre.textContent = "";
+  for (const line of p.lines) {
+    // references become links (text only, no markup from the data)
+    const m = line.match(/^(\s*)(https?:\/\/\S+)$/);
+    if (m) {
+      pre.appendChild(document.createTextNode(m[1]));
+      const a = document.createElement("a");
+      a.href = m[2]; a.textContent = m[2]; a.target = "_blank"; a.rel = "noopener noreferrer";
+      pre.appendChild(a);
+      pre.appendChild(document.createTextNode("\n"));
+    } else {
+      pre.appendChild(document.createTextNode(line + "\n"));
+    }
+  }
+  $("pop").showModal();
+  pre.scrollTop = 0;
+}
+
+function select(host, scroll) {
+  if (host === S.host) return;
+  S.host = host;
+  markSelected(scroll);
+  loadDetail();
+  saveHash();
+}
+
+function setTab(i) {
+  S.tab = i;
+  loadDetail();
+  saveHash();
+}
+
+let timer = null;
+function later() { clearTimeout(timer); timer = setTimeout(loadState, 250); }
+for (const k of ["pkg", "target", "cve"]) $(k).addEventListener("input", later);
+for (const k of ["sev", "distro", "sort", "vuln"]) $(k).addEventListener("change", loadState);
+$("cvesort").addEventListener("change", () => { loadDetail(); saveHash(); });
+document.querySelectorAll("th[data-sort]").forEach((th) =>
+  th.addEventListener("click", () => { $("sort").value = th.dataset.sort; loadState(); }));
+$("popclose").addEventListener("click", () => $("pop").close());
+$("pop").addEventListener("click", (e) => { if (e.target === $("pop")) $("pop").close(); });
+for (const [id, path] of [["exp-cves", "/export/cves.csv"], ["exp-pkgs", "/export/packages.csv"]]) {
+  $(id).addEventListener("click", (e) => { e.preventDefault(); location.href = path + "?" + params().toString(); });
+}
+
+document.addEventListener("keydown", (e) => {
+  if ($("pop").open || e.metaKey || e.ctrlKey || e.altKey) return;
+  const t = e.target.tagName;
+  if (t === "INPUT" || t === "SELECT") {
+    if (e.key === "Escape") e.target.blur();
+    return;
+  }
+  const idx = S.rows.findIndex((r) => r.minion === S.host);
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    const n = Math.max(0, Math.min(S.rows.length - 1, idx + (e.key === "ArrowDown" ? 1 : -1)));
+    if (S.rows[n]) select(S.rows[n].minion, true);
+    e.preventDefault();
+  } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    setTab((S.tab + (e.key === "ArrowRight" ? 1 : 4)) % 5);
+    e.preventDefault();
+  } else if (/^[1-5]$/.test(e.key)) {
+    setTab(parseInt(e.key, 10) - 1);
+  } else if (e.key === "/") {
+    $("pkg").focus(); $("pkg").select();
+    e.preventDefault();
+  }
+});
+
+readHash();
+loadState();
+// a newer saved result (a scan in the console) shows up by itself
+setInterval(() => { if (!$("pop").open && document.visibilityState === "visible") loadState(); }, 60000);
+</script>
+</body>
+</html>

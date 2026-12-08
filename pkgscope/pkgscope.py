@@ -10,6 +10,7 @@ Run on the Salt master:
     ./pkgscope.py python3 -t 'web*'       # start the search right away
     ./pkgscope.py php --backend local     # without Salt, this host only
     ./pkgscope.py php --salt-cmd ../test/fake-salt   # Salt code path, no master
+    ./pkgscope.py --web '*:8765'          # read-only web view (ps_web), https
 
 Python standard library only (curses), Python >= 3.6.
 """
@@ -3525,6 +3526,12 @@ def main():
     ap.add_argument("--no-cve", action="store_true", help="do not start the CVE check automatically")
     ap.add_argument("--no-nvd", action="store_true", help="no NVD queries (OSV only)")
     ap.add_argument("--write-config", metavar="FILE", help="write an example config and exit")
+    ap.add_argument("--web", metavar="[HOST:]PORT",
+                    help="read-only web view of the saved full scan of the target instead of the "
+                         "console UI: --web 8765 (this host only), --web '*:8765' (from other "
+                         "machines, by host name) - scans nothing, see README")
+    ap.add_argument("--web-cert", metavar="FILE", help="TLS certificate (PEM) for --web: https instead of http")
+    ap.add_argument("--web-key", metavar="FILE", help="private key of --web-cert, if not in the same file")
     ap.add_argument("--version", action="version", version="pkgscope %s" % VERSION)
     args = ap.parse_args()
 
@@ -3558,6 +3565,18 @@ def main():
     if args.component and not NAME_RE.match(args.component):
         print("Invalid component name: %s" % args.component, file=sys.stderr)
         return 2
+    if args.web:
+        # browser instead of curses: shows saved results only - no scan, no
+        # connection to the hosts, no CVE check (ps_web)
+        import ps_web
+        ps_log.setup(cfg, VERSION)
+        try:
+            return ps_web.serve(sys.modules[__name__], cfg, args.web,
+                                args.target or cfg.get("default_target", "*") or "*", VERSION,
+                                cert=args.web_cert, key=args.web_key)
+        except (ValueError, OSError) as e:
+            print("--web: %s" % e, file=sys.stderr)
+            return 2
     if not sys.stdout.isatty():
         print("pkgscope needs a terminal (TTY).", file=sys.stderr)
         return 2

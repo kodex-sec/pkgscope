@@ -37,6 +37,8 @@ servers, and the servers need no internet access.
   failed CVE queries are shown as `incomplete` and never as clean, scans can
   be cancelled at any time (`Esc`).
 - **Exports** - CSV of the packages or of the CVEs.
+- **Web view** (`--web`) - the saved results in the browser, read only:
+  the same filters, tabs and exports, for colleagues without a shell.
 - **Settings page** (`S`) for the connection, what is scanned, limits,
   display and CVE sources.
 
@@ -101,6 +103,16 @@ printf 'host\nweb01.example.com\ndb01.example.com\n' > hosts.csv
 sudo ./pkgscope/pkgscope.py --backend local
 ```
 
+**In the browser** - a read-only view of the saved full scan, for example
+on the Salt master while scans run in the console:
+
+```bash
+./pkgscope/pkgscope.py --web '*:8765'
+# prints https://saltmaster.example.com:8765/?token=... - open it on any machine
+# (https with a self-signed certificate made at the first start, or your own)
+./pkgscope/pkgscope.py --web 8765     # this host only
+```
+
 **Try it without servers** - fake-salt simulates several minions with the
 local host's data:
 
@@ -136,6 +148,10 @@ The help page (`?`) lists every command that runs on the hosts.
   hosts) and the settings (`~/.config/pkgscope/config.json`, may hold an NVD
   API key and a proxy) are written readable by the owner only.
   `results/` and `hosts.csv` are in `.gitignore`.
+- **Web view:** listens on `127.0.0.1` only unless `*:PORT` or an address
+  is given, needs the token printed at its start, scans nothing and writes
+  nothing. Reachable from other machines it always uses https: with your
+  certificate (`--web-cert`) or a self-signed one made at the first start.
 
 ## Layout
 
@@ -146,10 +162,11 @@ pkgscope/                     console UI
   ps_vulndb.py                CVE matching (OSV.dev, NVD)
   ps_data.py                  data logic: packages, CVEs, kernels, containers
   ps_config.py                configuration
+  ps_web.py, ps_web.html      read-only web view (--web)
 salt/pkgscope/                for the Salt file server
   pkgscope-check.sh           check script that runs on the hosts
 test/fake-salt                stand-in for the salt CLI (testing without a Salt master)
-test/test_ps_data.py          unit tests of the data logic
+test/test_*.py                unit tests
 hosts.csv.example             host list for ssh
 results/, cache/, log/        scan results, CVE answers and the log (created at runtime, not in git)
 ```
