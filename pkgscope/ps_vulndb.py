@@ -836,6 +836,7 @@ class CveChecker(object):
                 tasks[k] = (kind, params, [])
             tasks[k][2].append(ctx)
 
+        unknown_os = {}         # container location -> packages not checked
         if cfg.get("use_osv", True):
             for f in row.get("findings") or []:
                 p = f.get("pkg")
@@ -849,6 +850,13 @@ class CveChecker(object):
                     ecos = ecosystems_for(p["os_id"], p.get("os_version_id"), "", cfg)
                     scope = "container:%s" % f.get("location")
                     osdesc = "%s %s" % (p["os_id"], p.get("os_version_id", ""))
+                elif cat == "container_exec":
+                    # container whose OS could not be read: its packages
+                    # are not the host's (e.g. Alpine apk packages on a
+                    # Rocky host) - matching them against the host's
+                    # distribution gave wrong CVEs and wrong updates
+                    unknown_os[f.get("location")] = unknown_os.get(f.get("location"), 0) + 1
+                    continue
                 else:
                     ecos = host_ecos
                     scope = "host"
@@ -870,6 +878,10 @@ class CveChecker(object):
                     for n in names:
                         add("osv", (eco, n, p.get("evr", "")),
                             {"scope": scope, "package": label, "names": names, "installed": p.get("evr", "")})
+
+        for loc, n in sorted(unknown_os.items()):
+            notes.append("%s: container OS unknown (no /etc/os-release) - its %d packages are not checked "
+                         "for CVEs" % (loc, n))
 
         # '*' (all packages): distribution packages only, they all go to OSV
         # patterns (php*) have no CPE; their packages are checked via OSV

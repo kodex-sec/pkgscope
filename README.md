@@ -12,7 +12,7 @@ advisories of each distribution, so backported fixes are taken into account.
 It runs through **Salt** or plain **ssh**; nothing is installed on the
 servers, and the servers need no internet access.
 
-![PkgScope: three hosts with their CVE counts; the CVE tab of db01 shows its packages with the update that fixes them, older kernels that are not running dimmed](docs/screenshot1.png)
+![PkgScope: three hosts with OS, number of containers, packages and CVE counts; the CVE tab of app01 lists the affected packages of the host and of its containers (with image) and the update that fixes them, kernels that are not running dimmed](docs/screenshot1.png)
 
 ## Features
 
@@ -42,15 +42,21 @@ servers, and the servers need no internet access.
 
 ## Screenshots
 
+Details of a CVE (Enter on a CVE): severity and CVSS vector, the affected
+packages, the fixed version, the advisories of the distribution and its
+description:
+
+![CVE details: CVE-2025-21737, critical, CVSS 9.1, the affected kernel packages, fixed in 6.12.0-264.24.1.el10_3, advisories RLSA/RHSA and the text of the kernel security update](docs/screenshot2.png)
+
 The packages of a host with their CVEs and the update that fixes them -
-older kernels that are not running are dimmed:
+older kernels that are not running are dimmed, the running one is marked:
 
-![Host packages tab: kernel, kernel-core and further packages per installed version with CVE count, top severity and the update that fixes all; kernels that are not running dimmed](docs/screenshot2.png)
+![Host packages tab: kernel, kernel-core and further packages per installed version with CVE count, top severity and the update that fixes all; kernels that are not running dimmed](docs/screenshot3.png)
 
-Containers of a host with image and container OS, stopped containers
-listed separately:
+The containers of a host with image, number of packages and CVEs, below
+the packages of each container with its OS:
 
-![Containers tab: three running containers with image, package count and container OS, below two stopped containers with their status](docs/screenshot3.png)
+![Containers tab: four running containers with image, package count and CVEs; below the packages of the Alpine container db-1, three of them affected, with the update that fixes them](docs/screenshot4.png)
 
 The screenshots show an anonymized scan: host, container and image names
 are made up, packages and CVEs are real.
