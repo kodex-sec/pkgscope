@@ -10,6 +10,7 @@
   python:3.12, self-compiled in /usr/local) against the NVD via CPE.
 """
 import collections
+import functools
 import hashlib
 import json
 import logging
@@ -107,9 +108,12 @@ def cvss3_score(vector):
 # Versions (upstream)
 # ---------------------------------------------------------------------------
 
+@functools.lru_cache(maxsize=100000)
 def _vt(v):
-    return [(0, int(x)) if x.isdigit() else (1, x)
-            for x in re.findall(r"\d+|[a-zA-Z]+", v or "")]
+    """Version or CVE ID -> comparable tuple (cached: the same IDs and
+    versions are compared again and again when sorting)."""
+    return tuple((0, int(x)) if x.isdigit() else (1, x)
+                 for x in re.findall(r"\d+|[a-zA-Z]+", v or ""))
 
 
 def vcmp(a, b):
@@ -744,6 +748,13 @@ class CveChecker(object):
         self.q = queue.Queue()
         self.pool = ThreadPoolExecutor(max_workers=8)
         self.generation = 0
+        # Answers per query (ecosystem, package, version) during one check of
+        # many hosts: hosts mostly have the same packages, their answers are
+        # evaluated once instead of once per host. Cleared when the queue is
+        # empty, so the next check reads the cache (and its expiry) again.
+        self.memo = collections.OrderedDict()
+        self.memo_lock = threading.Lock()
+        self.memo_hits = 0
         t = threading.Thread(target=self._worker)
         t.daemon = True
         t.start()
@@ -753,6 +764,31 @@ class CveChecker(object):
         with self.lock:
             self.generation += 1
             self.results = {}
+        self._memo_clear()
+
+    MEMO_LIMIT = 50000          # queries kept (one host has up to a few thousand)
+
+    def _memo_get(self, key):
+        with self.memo_lock:
+            hit = self.memo.get(key)
+            if hit is not None:
+                self.memo.move_to_end(key)
+                self.memo_hits += 1
+            return hit
+
+    def _memo_put(self, key, value):
+        with self.memo_lock:
+            self.memo[key] = value
+            if len(self.memo) > self.MEMO_LIMIT:
+                self.memo.popitem(last=False)
+
+    def _memo_clear(self):
+        with self.memo_lock:
+            if self.memo:
+                log.info("CVE check: %d queries evaluated, %d answers reused for further hosts",
+                         len(self.memo), self.memo_hits)
+            self.memo.clear()
+            self.memo_hits = 0
 
     def submit(self, row, component):
         with self.lock:
@@ -820,6 +856,8 @@ class CveChecker(object):
                 if gen == self.generation:
                     _apply_severity({row["minion"]: res}, self.sev_source)
                     self.results[row["minion"]] = res
+            if self.q.empty():
+                self._memo_clear()      # check finished: the next one reads the cache again
 
     # --- Matching ---------------------------------------------------------------
     def check_row(self, row, component):
@@ -901,7 +939,19 @@ class CveChecker(object):
                 if "NVD" not in all_ecos:
                     all_ecos.append("NVD")
 
+        def memo_key(task):
+            # the answer depends only on the query and the package names, not
+            # on the host: reused for every further host with the package
+            kind, params, ctxs = task
+            return (kind,) + tuple(params) + (tuple(ctxs[0]["names"]),)
+
         def do(task):
+            task, entries, err = run(task)
+            if entries is not None:             # failed queries are tried again
+                self._memo_put(memo_key(task), (entries, err))
+            return task, entries, err
+
+        def run(task):
             kind, params, ctxs = task
             try:
                 with activity("%s %s: %s" % (row["minion"], kind.upper(), " ".join(str(x) for x in params))):
@@ -922,19 +972,28 @@ class CveChecker(object):
             except HttpError as e:
                 return task, None, "%s query failed: %s" % (kind.upper(), e)
 
+        # answers already evaluated for an earlier host of this check: taken
+        # over directly, only the others go to the cache / OSV
+        done, todo = [], []
+        for task in tasks.values():
+            hit = self._memo_get(memo_key(task))
+            if hit is not None:
+                done.append((task, hit[0], hit[1]))
+            else:
+                todo.append(task)
         # Many packages (e.g. component '*'): fetch the vuln IDs in batches
         # instead of one request per package and ecosystem
-        osv_keys = [k[1:] for k in tasks if k[0] == "osv"]
-        log.info("CVE check %s: %d findings, %d containers, %d queries (%s), memory %s", row["minion"],
-                 len(row.get("findings") or []), len(row.get("containers") or []), len(tasks),
-                 ", ".join(all_ecos) or "-", mem_text())
+        osv_keys = [tuple(t[1]) for t in todo if t[0] == "osv"]
+        log.info("CVE check %s: %d findings, %d containers, %d queries (%d from earlier hosts) (%s), memory %s",
+                 row["minion"], len(row.get("findings") or []), len(row.get("containers") or []), len(tasks),
+                 len(done), ", ".join(all_ecos) or "-", mem_text())
         if len(osv_keys) > 1:
             with activity("%s: OSV batch of %d queries" % (row["minion"], len(osv_keys))):
                 self.osv.prefetch(osv_keys)
 
         merged = {}
         failed = 0
-        for task, entries, err in self.pool.map(do, list(tasks.values())):
+        for task, entries, err in done + list(self.pool.map(do, todo)):
             if err and err not in notes:
                 notes.append(err)
             if entries is None:         # query failed: the result is incomplete

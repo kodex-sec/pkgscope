@@ -7,6 +7,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pkgscope"))
 
+import copy  # noqa: E402
+
+import ps_config  # noqa: E402
 import ps_vulndb as V  # noqa: E402
 
 REC = {
@@ -43,6 +46,32 @@ class MemoryLimit(unittest.TestCase):
                 c.put("osvv", "k%d" % i, {"id": "k%d" % i})
             self.assertEqual(list(c.mem["osvv"]), ["k1", "k2"])
             self.assertEqual(c.get("osvv", "k0")["id"], "k0")      # read from disk again
+
+
+class SharedAnswers(unittest.TestCase):
+    """Hosts with the same packages: each query is evaluated once per check."""
+
+    def test_second_host_reuses_answers(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = dict(copy.deepcopy(ps_config.DEFAULTS), cache_dir=d, use_nvd=False)
+            ch = V.CveChecker(cfg)
+            calls = []
+            ch.osv.query = lambda eco, name, ver: calls.append((eco, name, ver)) or [REC]
+            ch.osv.prefetch = lambda keys: None
+
+            def row(m):
+                return {"minion": m, "os_id": "rocky", "os_version_id": "9.4", "os_like": "rhel",
+                        "findings": [{"category": "package", "location": "rpm:x",
+                                      "pkg": {"mgr": "rpm", "name": "x", "evr": "1.0-1.el9"}}]}
+            first = ch.check_row(row("a"), "*")[0]
+            n = len(calls)
+            second = ch.check_row(row("b"), "*")[0]
+            self.assertTrue(first)
+            self.assertEqual(first, second)
+            self.assertEqual(len(calls), n)             # nothing queried again
+            ch._memo_clear()
+            ch.check_row(row("c"), "*")
+            self.assertEqual(len(calls), 2 * n)         # after the check: asked again
 
 
 if __name__ == "__main__":
