@@ -148,7 +148,10 @@ another machine it can then be reached through an ssh tunnel
 (`ssh -L 8765:127.0.0.1:8765 saltmaster`, then open the printed URL on your
 workstation).
 
-Keys in the page: up/down host, left/right or 1-5 tab, `/` Pkg field.
+Pkg, Target and CVE search when Enter is pressed (a field with text not
+searched yet is marked, Esc puts the shown search back); the selections
+apply at once. Keys in the page: up/down host, left/right or 1-5 tab, `/`
+Pkg field.
 
 ### The full scan (`*`)
 

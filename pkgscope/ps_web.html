@@ -37,6 +37,10 @@ a.btn:hover, button:hover { border-color: var(--accent); }
 .bar input[type=text] { font: 13px var(--mono); width: 150px; padding: 4px 6px; color: var(--text);
                         background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
 .bar input[type=text]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.bar input[type=text].pending { border-color: var(--med); border-style: dashed; }
+.bar .enter { font-size: 12px; color: var(--med); }
+body.busy #status::before { content: "searching ...  "; color: var(--accent); font-weight: 600; }
+body.busy .tablebox, body.busy .detail { opacity: .55; }
 .bar select { font: inherit; font-size: 13px; color: var(--text); background: var(--panel);
               border: 1px solid var(--line); border-radius: 4px; padding: 3px 4px; }
 #status { padding: 0 16px 8px; font-size: 13px; color: var(--muted); }
@@ -99,6 +103,7 @@ dialog a { color: var(--accent); }
   <label>Distro <select id="distro"></select></label>
   <label>Sort <select id="sort"></select></label>
   <label><input type="checkbox" id="vuln"> vulnerable only</label>
+  <span class="enter" id="enterhint" hidden>Enter: search</span>
 </div>
 <div id="error" hidden></div>
 <div id="status"></div>
@@ -120,20 +125,24 @@ dialog a { color: var(--accent); }
   </div>
   <div class="detail" id="detail"></div>
 </div>
-<div class="hint">Keys: &uarr; &darr; host, &larr; &rarr; or 1-5 tab, / Pkg field. Click a package row in the CVE tab to show its CVEs, a CVE or package for its details.
+<div class="hint">Pkg, Target and CVE search when Enter is pressed (Esc: back to the shown search).
+  Keys: &uarr; &darr; host, &larr; &rarr; or 1-5 tab, / Pkg field. Click a package row in the CVE tab to show its CVEs, a CVE or package for its details.
   New scans run in the console (pkgscope.py); this page loads a newer saved result by itself. PkgScope {{VERSION}}</div>
 <dialog id="pop"><div class="dh"><span id="poptitle"></span><button id="popclose">Close</button></div><pre id="poptext"></pre></dialog>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-const S = { host: null, tab: 0, rows: [], init: false, open: [] };   // open: expanded package rows (CVE tab)
+const S = { host: null, tab: 0, rows: [], init: false, open: [],   // open: expanded package rows (CVE tab)
+            seq: 0, applied: { pkg: "", target: "", cve: "" } };     // applied: text fields, set by Enter
 const FIELDS = ["pkg", "target", "cve", "sev", "distro", "sort", "cvesort", "vuln"];
+const TEXT = ["pkg", "target", "cve"];
 
 function params(extra) {
   const p = new URLSearchParams();
   for (const k of FIELDS) {
     const el = $(k);
-    p.set(k, el.type === "checkbox" ? (el.checked ? "1" : "0") : el.value);
+    // text fields: what was searched with Enter, not what is being typed
+    p.set(k, TEXT.includes(k) ? S.applied[k] : el.type === "checkbox" ? (el.checked ? "1" : "0") : el.value);
   }
   p.set("tab", String(S.tab));
   if (S.open.length) p.set("open", JSON.stringify(S.open));
@@ -154,7 +163,7 @@ function readHash() {
     if (!p.has(k)) continue;
     const el = $(k);
     if (el.type === "checkbox") el.checked = p.get(k) === "1"; else el.dataset.want = p.get(k);
-    if (el.tagName === "INPUT" && el.type === "text") el.value = p.get(k);
+    if (el.tagName === "INPUT" && el.type === "text") el.value = S.applied[k] = p.get(k);
   }
   if (p.has("tab")) S.tab = parseInt(p.get("tab"), 10) || 0;
   if (p.has("host")) S.host = p.get("host");
@@ -204,15 +213,25 @@ function showError(msg) {
 }
 
 async function loadState() {
+  // only the newest search shows its result (an older, slower answer is dropped)
+  const seq = ++S.seq;
+  const busy = setTimeout(() => { if (seq === S.seq) document.body.classList.add("busy"); }, 150);
   let st;
   try {
     st = await api("/api/state");
-  } catch (e) { showError(e.message); return; }
-  showError(st.error);
-  if (!S.init) {
-    initControls(st);
-    st = await api("/api/state");        // again with the controls set
+    if (!S.init && seq === S.seq) {
+      initControls(st);
+      st = await api("/api/state");        // again with the controls set
+    }
+  } catch (e) {
+    if (seq === S.seq) { showError(e.message); document.body.classList.remove("busy"); }
+    clearTimeout(busy);
+    return;
+  } finally {
+    clearTimeout(busy);
   }
+  if (seq !== S.seq) return;
+  showError(st.error);
   const L = st.loaded;
   $("loaded").textContent = L.saved
     ? `full scan of '${L.target}' from ${L.saved} - ${L.hosts} hosts, ${L.mb} MB (${L.file})`
@@ -243,6 +262,7 @@ async function loadState() {
   if (!st.rows.some((r) => r.minion === S.host)) S.host = st.rows.length ? st.rows[0].minion : null;
   markSelected();
   await loadDetail();
+  if (seq === S.seq) document.body.classList.remove("busy");
   saveHash();
 }
 
@@ -330,9 +350,31 @@ function setTab(i) {
   saveHash();
 }
 
-let timer = null;
-function later() { clearTimeout(timer); timer = setTimeout(loadState, 250); }
-for (const k of ["pkg", "target", "cve"]) $(k).addEventListener("input", later);
+// Pkg, Target, CVE: search with Enter only - a CVE filter over many hosts
+// takes a moment, a search at every typed character made the page lag
+function markPending() {
+  let any = false;
+  for (const k of TEXT) {
+    const p = $(k).value.trim() !== S.applied[k].trim();
+    $(k).classList.toggle("pending", p);
+    any = any || p;
+  }
+  $("enterhint").hidden = !any;
+}
+for (const k of TEXT) {
+  $(k).addEventListener("input", markPending);
+  $(k).addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      for (const f of TEXT) S.applied[f] = $(f).value.trim();
+      markPending();
+      e.preventDefault();
+      loadState();
+    } else if (e.key === "Escape") {
+      $(k).value = S.applied[k];
+      markPending();
+    }
+  });
+}
 for (const k of ["sev", "distro", "sort", "vuln"]) $(k).addEventListener("change", loadState);
 $("cvesort").addEventListener("change", () => { loadDetail(); saveHash(); });
 document.querySelectorAll("th[data-sort]").forEach((th) =>
