@@ -93,10 +93,10 @@ Search
                   selected host (y) or of all hosts (a)
   t               enter target: globs (*, pod*, web?1), several separated by
                   comma or space (web*,db01), L@a,b; with Salt also compound
-                  targets (G@os_family:Debian). While typing, the shown
-                  hosts are filtered (len or *ovo -> lenovo01; L@ lists:
-                  exact names); Enter scans only if
-                  the shown scan does not contain the target
+                  targets (G@os_family:Debian). Enter filters the shown
+                  hosts (len or *ovo -> lenovo01; L@ lists: exact names)
+                  and scans only if the shown scan does not contain the
+                  target
   F3  or T        select hosts from a list (type to filter, Space: toggle,
                   Ctrl-A: all/none, Enter: apply as target; nothing
                   selected: all hosts, target *)
@@ -116,7 +116,10 @@ Search
                   Enter: apply as CVE filter (nothing selected: remove it). A full
                   CVE ID that is in no result: Enter looks it up at OSV (known?
                   which Debian/Ubuntu/Alpine packages, fixed in?)
-  Esc             leave the input field
+  Enter           in Pkg, Target and CVE filter: search - typing alone does
+                  not search (the status line says so)
+  Esc             leave the input field (typed text not searched yet is
+                  undone)
   r               rescan only the selected host (the others keep their results)
   R  or F5        new full scan of all hosts of the target - replaces the
                   saved result
@@ -218,8 +221,13 @@ class LineEdit(object):
 
     def set(self, text):
         self.text = text
+        self.applied = text         # what the search uses: set, or typed and confirmed (Enter)
         self.pos = len(text)
         self.typed = False          # True once the user changed the text
+
+    def pending(self):
+        """Typed, but not confirmed with Enter yet."""
+        return self.text.strip() != self.applied.strip()
 
     def handle(self, k):
         t, p = self.text, self.pos
@@ -413,11 +421,11 @@ class App(object):
         return ""
 
     def target_view(self):
-        """Typed target that filters the shown hosts while typing, with the
+        """Target (confirmed with Enter) that filters the shown hosts, with the
         rule of the Pkg field (ps_data.search_matcher: *ov and len find
         lenovo01, ovo does not): list of match functions, or None (no data,
         empty, the target of the data, or a grain target that needs Salt)."""
-        t = self.target.text.strip()
+        t = self.target.applied.strip()
         if not (self.run or self.loaded) or t in ("", "*") or t == self.data_target():
             return None
         pats = ps_backend.target_patterns(t)
@@ -443,7 +451,7 @@ class App(object):
         """Component text that filters a full scan ('' = everything)."""
         if self.component() != "*" or not (self.run or self.loaded):
             return ""
-        t = self.comp.text.strip()
+        t = self.comp.applied.strip()
         return "" if t in ("", "*") or not NAME_RE.match(t) else t
 
     @staticmethod
@@ -515,7 +523,7 @@ class App(object):
 
     def cve_filter(self):
         """Active CVE filter in lower case; '' for an empty field or '*'."""
-        t = self.filter.text.strip()
+        t = self.filter.applied.strip()
         return "" if t in ("", "*") else t.lower()
 
     @staticmethod
@@ -1216,10 +1224,11 @@ class App(object):
     def draw(self):
         scr = self.scr
         H, W = scr.getmaxyx()
-        # an input field left empty shows '*' again (= everything)
+        # an input field left empty shows '*' again (= everything) - or, when
+        # it was emptied without Enter, the search that is still shown
         for name, edit in (("comp", self.comp), ("target", self.target), ("filter", self.filter)):
             if self.focus != name and not edit.text.strip():
-                edit.set("*")
+                edit.set(edit.applied if edit.applied.strip() else "*")
         scr.erase()
         self.cursor = None
         if H < 16 or W < 70:
@@ -1421,7 +1430,13 @@ class App(object):
             parts.append("Severity: any (CVE filter)")
         else:
             parts.append("Severity: %s (%s)" % (MIN_SEV[self.minsev][0], self.sev_source_label()))
-        tgt = self.target.text.strip() or "*"
+        pend = [n for n, e in (("Pkg", self.comp), ("Target", self.target), ("CVE filter", self.filter))
+                if e.pending()]
+        if pend:
+            # typed text only counts after Enter - say so, it is not shown yet
+            parts.insert(0, "%s typed: Enter searches, Esc restores" % "/".join(pend))
+            attr = self.A["field_f"]
+        tgt = self.target.applied.strip() or "*"
         if (self.run or self.loaded) and tgt != (self.data_target() or "*"):
             if self.target_covered(tgt):
                 parts.append("Target '%s': %d of %d hosts" % (tgt, len(self.visible()), len(self.rows())))
@@ -1432,7 +1447,7 @@ class App(object):
         elif self.component() not in ("*", "") and (self.run or self.loaded):
             parts.append("Deep search '%s'" % self.component())
         if self.cve_filter():
-            parts.append("CVE filter '%s': %d of %d hosts" % (self.filter.text.strip(), len(self.visible()), len(self.rows())))
+            parts.append("CVE filter '%s': %d of %d hosts" % (self.filter.applied.strip(), len(self.visible()), len(self.rows())))
         if self.only_vuln:
             parts.append("vulnerable only")
         self.visible()
@@ -2198,7 +2213,7 @@ class App(object):
             shown = [x for x in shown if not ps_data.is_container_pkg(x[0])]
             filtered = self.only_vuln and st in ("done", "incomplete")
             if filtered and pkgs:
-                why = ("CVE filter '%s'" % self.filter.text.strip()) if self.cve_filter() \
+                why = ("CVE filter '%s'" % self.filter.applied.strip()) if self.cve_filter() \
                     else ("severity: %s" % MIN_SEV[self.minsev][0])
                 L.append(("%d of %d host packages affected (%s)   'v' shows all packages"
                           % (len(shown), len(pkgs), why), A["dim"], None))
@@ -3099,28 +3114,31 @@ class App(object):
                 k not in (curses.KEY_F1, curses.KEY_F4, curses.KEY_F5, curses.KEY_F6, curses.KEY_F7):
             edit = {"comp": self.comp, "target": self.target, "filter": self.filter}[self.focus]
             if k == "\x1b":
+                for e in (self.comp, self.target, self.filter):
+                    if e.pending():
+                        e.set(e.applied)    # back to the shown search
                 self.focus = "table"
             elif k in ("\t", curses.KEY_BTAB):
                 self.focus_step(-1 if k == curses.KEY_BTAB else 1)
             elif is_enter(k):
+                # typing only edits; Enter searches (with many hosts a search
+                # at every character made the screen lag)
+                name = self.selected_name()
+                self.apply_fields()
                 if self.focus == "filter":
                     self.focus = "table"
                 else:
                     self.search_or_load()
+                self.reselect(name)         # stay on the host while it is still listed
             elif k in (curses.KEY_DOWN,):
                 self.focus = "table"
             elif isinstance(k, str) and k.isprintable() and edit.text == "*" and not edit.typed:
                 # the field shows the preset '*' (= everything): the first character
                 # replaces it; a '*' typed by the user stays (*ovo matches Lenovo)
-                name = self.selected_name()
+                applied = edit.applied
                 edit.set("")
+                edit.applied = applied
                 edit.handle(k)
-                if self.focus in ("filter", "target"):
-                    self.reselect(name)
-            elif self.focus in ("filter", "target"):
-                name = self.selected_name()
-                edit.handle(k)
-                self.reselect(name)         # stay on the host while it is still listed
             elif not edit.handle(k):
                 pass
             return True
@@ -3146,7 +3164,7 @@ class App(object):
             return True
         if self.focus == "detail" and k in ("n", "N"):
             if not self.dsearch and self.cve_filter() and not any(ch in self.cve_filter() for ch in "*?, "):
-                self.dsearch = self.filter.text.strip()
+                self.dsearch = self.filter.applied.strip()
             if self.dsearch:
                 self.detail_find(self.dsearch, 1 if k == "n" else -1)
             return True
@@ -3175,6 +3193,7 @@ class App(object):
             # new scan of the same kind as shown: full scan, or the deep search
             self.start_search(self.component() if (self.run or self.loaded) and self.component() != "*" else "*")
         elif k in (curses.KEY_F6, curses.KEY_F7):
+            self.apply_fields()             # F6 in the Pkg field confirms the name, like Enter
             comp = self.comp.text.strip()
             if comp in ("", "*"):
                 self.message("F6/F7 = deep search for a package/program name (files, processes, containers) "
@@ -3256,6 +3275,11 @@ class App(object):
         order = self.FOCUS_ORDER
         i = order.index(self.focus) if self.focus in order else order.index("table")
         self.focus = order[(i + direction) % len(order)]
+
+    def apply_fields(self):
+        """Enter: the typed Pkg, Target and CVE filter text counts."""
+        for e in (self.comp, self.target, self.filter):
+            e.applied = e.text
 
     def selected_name(self):
         vis = self.visible()
