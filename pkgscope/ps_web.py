@@ -162,6 +162,7 @@ class Web(object):
     def apply(self, q):
         """Filters of the request -> the view (each request sends all)."""
         pk, v = self.pk, self.v
+        v._screen = getattr(v, "_screen", 0) + 1     # visible(): once per request, like once per screen
 
         def get(k, default=""):
             return (q.get(k) or [default])[0].strip()

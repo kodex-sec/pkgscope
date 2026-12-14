@@ -103,6 +103,7 @@ dialog a { color: var(--accent); }
   <label>Distro <select id="distro"></select></label>
   <label>Sort <select id="sort"></select></label>
   <label><input type="checkbox" id="vuln"> vulnerable only</label>
+  <button id="reset" title="Pkg, Target and CVE back to everything (key *)">Reset</button>
   <span class="enter" id="enterhint" hidden>Enter: search</span>
 </div>
 <div id="error" hidden></div>
@@ -126,7 +127,7 @@ dialog a { color: var(--accent); }
   <div class="detail" id="detail"></div>
 </div>
 <div class="hint">Pkg, Target and CVE search when Enter is pressed (Esc: back to the shown search).
-  Keys: &uarr; &darr; host, &larr; &rarr; or 1-5 tab, / Pkg field. Click a package row in the CVE tab to show its CVEs, a CVE or package for its details.
+  Keys: &uarr; &darr; host, &larr; &rarr; or 1-5 tab, / Pkg field, * reset the search. Click a package row in the CVE tab to show its CVEs, a CVE or package for its details.
   New scans run in the console (pkgscope.py); this page loads a newer saved result by itself. PkgScope {{VERSION}}</div>
 <dialog id="pop"><div class="dh"><span id="poptitle"></span><button id="popclose">Close</button></div><pre id="poptext"></pre></dialog>
 <script>
@@ -361,6 +362,12 @@ function markPending() {
   }
   $("enterhint").hidden = !any;
 }
+function resetSearch() {
+  for (const f of TEXT) { $(f).value = ""; S.applied[f] = ""; }
+  markPending();
+  loadState();
+}
+$("reset").addEventListener("click", resetSearch);
 for (const k of TEXT) {
   $(k).addEventListener("input", markPending);
   $(k).addEventListener("keydown", (e) => {
@@ -402,6 +409,8 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
   } else if (/^[1-5]$/.test(e.key)) {
     setTab(parseInt(e.key, 10) - 1);
+  } else if (e.key === "*") {
+    resetSearch();
   } else if (e.key === "/") {
     $("pkg").focus(); $("pkg").select();
     e.preventDefault();

@@ -18,6 +18,7 @@ import argparse
 import csv
 import curses
 import fnmatch
+import functools
 import locale
 import os
 import re
@@ -120,6 +121,9 @@ Search
                   not search (the status line says so)
   Esc             leave the input field (typed text not searched yet is
                   undone)
+  *               reset the search: Pkg, Target and CVE filter show
+                  everything again (outside the fields; in a field
+                  Ctrl-U empties it)
   r               rescan only the selected host (the others keep their results)
   R  or F5        new full scan of all hosts of the target - replaces the
                   saved result
@@ -516,10 +520,18 @@ class App(object):
         contains f (lower case)."""
         res = self.checker.get(r["minion"]) or {}
         view = self.view()
+        key = (f, view, id(res), id(r))
+        cache = self.__dict__.setdefault("_hit_cache", {})
+        hit = cache.get(r["minion"])
+        if hit and hit[0] == key and hit[1] is res:
+            return hit[2]
+        out = False
         for m in res.get("matches", []):
             if self.cve_hit(m, f) and (not view or self.view_cve_ok(r, m)):
-                return True
-        return False
+                out = True
+                break
+        cache[r["minion"]] = (key, res, out)
+        return out
 
     def cve_filter(self):
         """Active CVE filter in lower case; '' for an empty field or '*'."""
@@ -533,14 +545,17 @@ class App(object):
         9079 (a word starts with it), CVE-2026-*, *-1185 (pattern).
         Several terms separated by comma or space: one of them is enough
         (the CVE list F4 writes 'cve-2026-9079, cve-2026-10536')."""
+        oks = App._cve_matchers(f)
         ids = [i.lower() for i in [m.get("cve", "")] + list(m.get("advisories") or [])]
-        for t in re.split(r"[,\s]+", f):
-            if not t:
-                continue
-            ok = ps_data.search_matcher(t)
-            if any(ok(i) for i in ids):
-                return True
-        return False
+        return any(ok(i) for ok in oks for i in ids)
+
+    @staticmethod
+    @functools.lru_cache(maxsize=64)
+    def _cve_matchers(f):
+        """Match functions of the terms of a CVE filter - made once per
+        filter text, not for every CVE of every host (with many hosts that
+        was most of the time of a screen)."""
+        return tuple(ps_data.search_matcher(t) for t in re.split(r"[,\s]+", f) if t)
 
     def cve_of(self, minion):
         """-> (state, matches, count per severity): within the severity
@@ -574,6 +589,20 @@ class App(object):
         return out
 
     def visible(self):
+        """Hosts shown in the table, filtered and sorted. One screen asks
+        several times (table, status line, hidden counts): computed once per
+        screen and filter state, the next screen computes it again."""
+        key = (getattr(self, "_screen", 0), id(self.rows()), len(self.rows()), self.distro, self.cve_filter(),
+               self.target.applied, self.view(), self.only_vuln, self.minsev, self.sort, len(self.deep))
+        hit = getattr(self, "_vis_cache", None)
+        if hit and hit[0] == key:
+            self._hidden = hit[2]
+            return list(hit[1])
+        out = self._visible()
+        self._vis_cache = (key, out, self._hidden)
+        return list(out)
+
+    def _visible(self):
         rows = list(self.rows().values())
         dset = DISTROS[self.distro][1]
         f = self.cve_filter()
@@ -1224,6 +1253,7 @@ class App(object):
     def draw(self):
         scr = self.scr
         H, W = scr.getmaxyx()
+        self._screen = getattr(self, "_screen", 0) + 1     # visible(): computed again for this screen
         # an input field left empty shows '*' again (= everything) - or, when
         # it was emptied without Enter, the search that is still shown
         for name, edit in (("comp", self.comp), ("target", self.target), ("filter", self.filter)):
@@ -1678,7 +1708,7 @@ class App(object):
     # the second does something (scans, CVE queries, files), by effort.
     # (label, drop order when the terminal is too narrow; 0 = always)
     KEY_BAR = [
-        [("p:Pkg", 0), ("t/F3:Target", 0), ("f/F4:CVE filter", 0), ("d:Distro", 2),
+        [("p:Pkg", 0), ("t/F3:Target", 0), ("f/F4:CVE filter", 0), ("*:Reset", 1), ("d:Distro", 2),
          ("s:Severity", 0), ("v:Vulnerable", 1), ("o:Sort", 3)],
         [("r:Rescan host", 0), ("R/F5:Full scan", 0), ("F6/F7:Deep search", 0), ("c:CVE check", 0),
          ("e/E:Export", 1), ("S:Settings", 2), ("?:Help", 0), ("q:Quit", 0)],
@@ -3189,6 +3219,8 @@ class App(object):
             self.focus = "target"
         elif k == "f":
             self.focus = "filter"
+        elif k == "*":
+            self.reset_fields()
         elif k in ("R", curses.KEY_F5):
             # new scan of the same kind as shown: full scan, or the deep search
             self.start_search(self.component() if (self.run or self.loaded) and self.component() != "*" else "*")
@@ -3275,6 +3307,17 @@ class App(object):
         order = self.FOCUS_ORDER
         i = order.index(self.focus) if self.focus in order else order.index("table")
         self.focus = order[(i + direction) % len(order)]
+
+    def reset_fields(self):
+        """*: Pkg, Target and CVE filter back to everything - Target to the
+        target of the shown scan, so nothing is scanned."""
+        name = self.selected_name()
+        self.comp.set("*")
+        self.filter.set("*")
+        self.target.set(self.data_target() or self.target.applied.strip() or "*")
+        self.focus = "table"
+        self.message("Search reset: Pkg, Target and CVE filter show everything")
+        self.reselect(name)
 
     def apply_fields(self):
         """Enter: the typed Pkg, Target and CVE filter text counts."""

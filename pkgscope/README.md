@@ -150,8 +150,8 @@ workstation).
 
 Pkg, Target and CVE search when Enter is pressed (a field with text not
 searched yet is marked, Esc puts the shown search back); the selections
-apply at once. Keys in the page: up/down host, left/right or 1-5 tab, `/`
-Pkg field.
+apply at once. "Reset" (or `*`) empties all three. Keys in the page:
+up/down host, left/right or 1-5 tab, `/` Pkg field, `*` reset.
 
 ### The full scan (`*`)
 
@@ -342,6 +342,7 @@ The UI says "host" for both backends; with Salt a host is a minion.
 | Enter / Space | CVE tab: expand/collapse a package row into its CVEs; Enter on a CVE: detail view (fix version, advisory, CVSS, description, links); Enter on a package in tabs 2 and 3: package info (manager, version, source package, container/image/OS, update to, its CVEs) from the scan |
 | `/` `n` `N` | in the details (all tabs; `/` also from the host table): search, next/previous match; empty search repeats the last one; CVE IDs of collapsed rows are found too |
 | `gg` / `G` | first / last row, in the host table and in the details |
+| `*` | reset the search: Pkg, Target and CVE filter show everything again (Target: the target of the shown scan, nothing is scanned); in an input field Ctrl-U empties it |
 | `d` | filter by distribution: All, RHEL/Rocky/Alma, Debian, Ubuntu, SUSE, Other |
 | `D` | distribution overview: hosts, vulnerable hosts, CVEs, queried ecosystems |
 | `s` | minimum severity (default: high and critical, config `min_severity`). The severity is derived from the CVSS score (default) or is the rating of the distribution's security team - setting "Severity from" (`severity_source`); the CVE detail shows both |
