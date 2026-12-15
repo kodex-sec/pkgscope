@@ -35,6 +35,23 @@ class ParseReturn(unittest.TestCase):
 
 
 
+class OsName(unittest.TestCase):
+    def test_version_added_when_missing(self):
+        res = dict(RES, os="Red Hat Enterprise Linux", os_version_id="7.9")
+        r = B.parse_return("h", {"retcode": 0, "stdout": json.dumps(res)})
+        self.assertEqual(r["os"], "Red Hat Enterprise Linux 7.9")
+        self.assertEqual(B.os_name("Rocky Linux 9.9 (Blue Onyx)", "9.9"), "Rocky Linux 9.9 (Blue Onyx)")
+        self.assertEqual(B.os_name("Alpine Linux v3.21", "3.21.3"), "Alpine Linux v3.21")
+
+    def test_saved_results(self):
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        cfg = {"results_dir": tmp}
+        rows = {"h": {"minion": "h", "os": "Red Hat Enterprise Linux", "os_version_id": "7.9"}}
+        B.save_data(cfg, "*", "*", rows, {})
+        self.assertEqual(B.load_results(cfg, "*", "*")["rows"]["h"]["os"], "Red Hat Enterprise Linux 7.9")
+
+
 class StubSalt(object):
     """Minions of a target; the 'down' ones do not respond."""
     def __init__(self, minions, down=()):

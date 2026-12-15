@@ -38,6 +38,17 @@ def unpack_line(line):
     return line
 
 
+def os_name(name, version_id):
+    """OS name with its version. PRETTY_NAME of some systems has none (RHEL 7:
+    'Red Hat Enterprise Linux', VERSION_ID 7.9): then VERSION_ID is added.
+    A name with any digit is left as it is (Alpine Linux v3.21: 3.21.3)."""
+    name = (name or "").strip()
+    v = (version_id or "").strip()
+    if name and v and not re.search(r"\d", name):
+        return "%s %s" % (name, v)
+    return name
+
+
 def parse_return(minion, ret):
     """Salt return of one minion (cmd.script dict or error text) -> row."""
     row = _parse_return(minion, ret)
@@ -85,6 +96,7 @@ def _parse_return(minion, ret):
               "findings", "notes", "counts", "distro_packages", "containers"):
         if k in res:
             row[k] = res[k]
+    row["os"] = os_name(row.get("os"), row.get("os_version_id"))
     if res.get("host"):
         row["host"] = res["host"]
     return row
@@ -1087,6 +1099,9 @@ def load_results(cfg, component, target):
     with open(path) as fh:
         data = json.load(fh)
     _unpack_cve(data.get("cve"), data.pop("cve_texts", None))
+    for r in (data.get("rows") or {}).values():     # saved before os_name(): RHEL 7 without version
+        if isinstance(r, dict) and r.get("os"):
+            r["os"] = os_name(r["os"], r.get("os_version_id"))
     log.info("loaded %s: %d hosts, %.1f MB in %.1f s, memory %s", os.path.basename(path),
              len(data.get("rows") or {}), os.path.getsize(path) / 1048576.0, time.time() - t0, mem_text())
     return data
