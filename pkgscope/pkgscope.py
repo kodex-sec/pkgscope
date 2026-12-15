@@ -1181,6 +1181,9 @@ class App(object):
              "Config:         %s" % (", ".join(ps_config.short_path(f) for f in cfg.get("_loaded_from") or [])
                                   or "defaults only"),
              "Results:        %s" % ps_config.short_path(ps_backend.results_dirs(cfg)[0]),
+             "CVE check:      %d worker processes for full scans (%s, %d cores)" % (
+                 self.checker.nproc, ("fixed: cve_processes" if int(cfg.get("cve_processes") or 0) > 0 else
+                                      "%s per core" % cfg.get("cve_processes_per_core", 2)), os.cpu_count() or 1),
              "Cache:          %s (TTL %s h)" % (ps_config.short_path(ps_config.cache_path(cfg)),
                                                 cfg.get("cache_ttl_hours")),
              "OSV:            %s" % (cfg["osv_url"] if cfg.get("use_osv", True) else "off"),
@@ -2453,6 +2456,7 @@ class App(object):
         ("value", "proxy", "Proxy, e.g. http://proxy:3128 (empty = HTTPS_PROXY)", "str"),
         ("value", "http_timeout", "Timeout per CVE query (seconds)", "int"),
         ("value", "cache_ttl_hours", "Keep CVE answers (hours)", "int"),
+        ("value", "cve_processes_per_core", "CVE check: processes per core (full scan; from the next start)", "int"),
         ("head", None, "", None),
         ("head", None, "Storage (scan results: now, CVE cache and log: from the next start)", None),
         ("value", "results_dir", "Scan results (empty = results/ in the program directory)", "dir"),
@@ -2520,7 +2524,8 @@ class App(object):
 
     # upper limits of the number settings (protect the hosts and this machine)
     INT_LIMITS = {"timeout": 86400, "cmd_timeout": 3600, "find_timeout": 86400, "ssh_parallel": 100,
-                  "cache_ttl_hours": 720, "message_seconds": 60, "http_timeout": 600}
+                  "cache_ttl_hours": 720, "message_seconds": 60, "http_timeout": 600,
+                  "cve_processes_per_core": 16}
 
     def _settings_set(self, row, text):
         """Check and store the edited value of a 'value' row."""

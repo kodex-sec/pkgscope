@@ -25,6 +25,15 @@ REC = {
 
 
 class WorkerProcesses(unittest.TestCase):
+    def test_count(self):
+        from unittest import mock
+        with mock.patch.object(V.os, "cpu_count", return_value=4):
+            self.assertEqual(V.process_count({}), 8)                                  # default: 2 per core
+            self.assertEqual(V.process_count({"cve_processes_per_core": 4}), 16)
+            self.assertEqual(V.process_count({"cve_processes_per_core": 100}), 64)    # at most 64
+            self.assertEqual(V.process_count({"cve_processes": 3}), 3)                # fixed number first
+            self.assertEqual(V.process_count({"cve_processes": 1, "cve_processes_per_core": 4}), 1)
+
     def test_full_scan_checked_in_a_process(self):
         # no packages: no network, but the whole way through a worker process
         tmp = tempfile.mkdtemp()

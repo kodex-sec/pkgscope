@@ -884,6 +884,26 @@ def _apply_severity(results, source):
     ps_data.apply_severity(results, source)
 
 
+MAX_PROCESSES = 64
+
+
+def process_count(cfg):
+    """Worker processes of the CVE check: cve_processes if set (1 = none),
+    else cve_processes_per_core x the cores of this machine; at most 64."""
+    n = cfg.get("cve_processes")
+    try:
+        n = int(n or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n <= 0:
+        try:
+            per = float(cfg.get("cve_processes_per_core", 2) or 0)
+        except (TypeError, ValueError):
+            per = 2
+        n = int(round(per * (os.cpu_count() or 1)))
+    return max(1, min(MAX_PROCESSES, n))
+
+
 class CveChecker(object):
     def __init__(self, cfg, child=False):
         """child: the checker inside a worker process (no queue, no workers)."""
@@ -900,7 +920,9 @@ class CveChecker(object):
         self.sev_source = cfg.get("severity_source", "cvss")   # cvss | distro (ps_data.effective_severity)
         self.lock = threading.Lock()
         self.q = queue.Queue()
-        self.pool = ThreadPoolExecutor(max_workers=16)   # requests at the same time (keep-alive each)
+        # requests at the same time (keep-alive each); in worker processes
+        # fewer each, so that all processes together stay around 128
+        self.pool = ThreadPoolExecutor(max_workers=int(cfg.get("_pool_size") or 16))
         self.generation = 0
         # Answers per query (ecosystem, package, version) during one check of
         # many hosts: hosts mostly have the same packages, their answers are
@@ -913,19 +935,18 @@ class CveChecker(object):
         if child:
             return
         # Full scans are checked in worker processes, one host each, on all
-        # cores (cve_processes, default: the number of cores, up to 8): the
-        # matching, JSON and the cache reads are CPU work, and in one Python
-        # process all threads share one core. Deep searches (NVD with its
-        # rate limit) and Python 3.6 stay in threads.
-        n = cfg.get("cve_processes")
-        n = (os.cpu_count() or 1) if n in (None, "", 0, "0", "auto") else n
-        self.nproc = max(1, min(8, int(n))) if sys.version_info >= (3, 7) else 1
+        # cores (cve_processes_per_core, default 2 per core; cve_processes: a
+        # fixed number instead): the matching, JSON and the cache reads are
+        # CPU work, and in one Python process all threads share one core.
+        # Deep searches (NVD with its rate limit) and Python 3.6 stay in
+        # threads.
+        self.nproc = process_count(cfg) if sys.version_info >= (3, 7) else 1
         self.procs = None
         self.procs_lock = threading.Lock()
         # hosts checked at the same time: the check waits on the network
         # (queries, records), one host after the other left most of it idle
         self.active = 0
-        for _ in range(max(self.nproc, min(16, int(cfg.get("cve_parallel_hosts", 4))))):
+        for _ in range(max(self.nproc, min(16, int(cfg.get("cve_parallel_hosts", 4))))):     # max. 64
             t = threading.Thread(target=self._worker)
             t.daemon = True
             t.start()
@@ -972,6 +993,7 @@ class CveChecker(object):
                 import multiprocessing
                 from concurrent.futures import ProcessPoolExecutor
                 cfg = json.loads(json.dumps(self.cfg, default=str))
+                cfg["_pool_size"] = max(4, min(16, 128 // self.nproc))
                 # spawn, not fork: forking a process with running threads can hang
                 self.procs = ProcessPoolExecutor(max_workers=self.nproc,
                                                  mp_context=multiprocessing.get_context("spawn"),

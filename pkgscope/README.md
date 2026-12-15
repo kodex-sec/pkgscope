@@ -510,10 +510,13 @@ requests at the same time (a kernel package alone needs a few hundred), a
 record that several hosts need is loaded once, each thread keeps its
 connection open, answers come gzip-compressed. The CPU part (reading the
 cache, matching the versions) of a full scan runs in worker processes,
-one per core (`cve_processes`, at most 8): in one Python process all
-threads share one core. With a filled cache this halves the time; where
-the network is the limit it makes no difference. Each process needs some
-memory of its own (roughly 50-100 MB). In
+2 per core by default (`cve_processes_per_core`, settings page `S`; at most
+64 in all): in one Python process all threads share one core. With a
+filled cache this halves the time; where the network is the limit it makes
+little difference. All processes together send at most about 128 requests
+at the same time. Each process needs some memory of its own (roughly
+50-100 MB - with 4 cores and 2 per core about 0.5 GB). The info page (`i`)
+shows how many run. In
 tests OSV did not slow these requests down; an answer "too many requests"
 (429) is retried after a pause and shows in the log as "HTTP 429".
 
@@ -539,7 +542,8 @@ Loaded in this order: `/etc/pkgscope.json`,
 | `results_dir` | where scan results are kept (default: `results/` in the program directory) |
 | `cache_dir` | CVE answer cache (empty = `cache/` in the program directory, fallback `~/.cache/pkgscope`) |
 | `cve_parallel_hosts` | CVE check: hosts checked at the same time (default 4, 1-16) |
-| `cve_processes` | CVE check of full scans: worker processes (default 0 = one per core, at most 8; 1 = none, threads only) |
+| `cve_processes_per_core` | CVE check of full scans: worker processes per core (default 2; at most 64 in all; settings page `S`, from the next start) |
+| `cve_processes` | instead a fixed number of worker processes (1 = none, threads only; default 0 = per core) |
 | `auto_cve`, `http_timeout` | CVE check automatically after a scan (default `true`), timeout per CVE query in seconds (default 30) |
 | `proxy` | e.g. `http://proxy.example.local:3128` (otherwise `HTTPS_PROXY`) |
 | `nvd_api_key` | [NVD API key](https://nvd.nist.gov/developers/request-an-api-key); without a key max. 5 requests per 30 s |

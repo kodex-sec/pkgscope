@@ -25,7 +25,8 @@ DEFAULTS = {
     "ssh_cmd": ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"],
     "ssh_parallel": 10,                     # hosts checked at the same time
     "cve_parallel_hosts": 4,                # CVE check: hosts checked at the same time (1-16)
-    "cve_processes": 0,                     # CVE check of full scans: worker processes, 0 = one per core (max. 8), 1 = none
+    "cve_processes_per_core": 2,            # CVE check of full scans: worker processes per core (max. 64 in all)
+    "cve_processes": 0,                     # instead a fixed number of worker processes (1 = none); 0 = per core
     "salt_with_ssh": True,                  # backend salt + hosts file: ssh for the hosts Salt does not reach
     "salt_cmd": ["salt"],                   # e.g. ["sudo", "salt"] or test/fake-salt
     "script_src": "salt://pkgscope/pkgscope-check.sh",
