@@ -85,10 +85,44 @@ cd pkgscope/pkgscope
 ./pkgscope.py '*' -t 'L@web01,web02'   # all installed packages on two minions
 ./pkgscope.py --web '*:8765'           # web view in the browser, from other machines (https)
 ./pkgscope.py --web 8765               # web view, this host only (http://127.0.0.1:8765/)
+./pkgscope.py --cron -t '*'            # full scan + CVE check + CSV, without the UI (cron)
 ```
 
 Values for `--check-args` that start with `-` need the `=` form
 (`--check-args='--deep'`), otherwise they are read as a pkgscope option.
+
+### Without the UI: cron (`--cron`)
+
+```bash
+./pkgscope.py --cron                       # target '*' (or default_target)
+./pkgscope.py --cron -t 'web*' --csv-dir /srv/reports/pkgscope
+```
+
+Does what `R` does in the console, without a screen: full scan of the
+target (all packages) with the configured connection - Salt, ssh or both
+(see "Salt and ssh together") - then the CVE check, and saves the result in
+`results/`. The console (at its next start or with `l`) and the web view
+show it. Hosts that do not answer keep their last data (STALE), as in the
+console.
+
+Then two CSV files are written, as `e` and `E` in the console but for every
+host, every severity and all packages: `pkgscope-cves-YYYYMMDD-HHMM.csv`
+and `pkgscope-packages-YYYYMMDD-HHMM.csv` (with the target in the name if it
+is not `*`), by default in `exports/` in the results directory, readable by
+the owner only. Old files are not deleted.
+
+The output is a few lines with the time (for the cron mail or a log file);
+exit code 0 = done (also when hosts were unreachable - the output names
+them), 1 = the scan or saving failed, 3 = another cron scan is still
+running (nothing is done; a slow scan never overlaps the next one).
+`--no-cve` skips the CVE check.
+
+Crontab of the user who runs the console (root on the Salt master,
+because of `salt`), every night at 02:15:
+
+```
+15 2 * * *  /opt/pkgscope/pkgscope/pkgscope.py --cron >> /var/log/pkgscope-cron.log 2>&1
+```
 
 ### Web view (`--web`)
 
@@ -458,6 +492,15 @@ paths are not transmitted. Responses are cached for 24 h in
 `cache/vuln/` in the program directory, next to `results/` (setting
 `cache_dir`; if the program directory is not writable:
 `~/.cache/pkgscope/vuln/`).
+
+After the 24 h only the batch queries (which vulnerabilities affect which
+package version - a thousand packages per request) are asked again. The
+full vulnerability records are kept and used again as long as OSV reports
+the same modification time for them; only new or changed records are
+loaded (records not used for 30 days are deleted). A daily check thus
+needs a few dozen requests instead of thousands - for three hosts 19 s
+instead of 3 minutes. The first check with an empty cache still loads
+every record once.
 
 ## Configuration
 

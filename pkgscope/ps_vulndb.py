@@ -253,8 +253,8 @@ def compact_osv(v):
     (kernel records by megabytes). Idempotent."""
     if not isinstance(v, dict) or v.get("_compact"):
         return v
-    out = {k: v[k] for k in ("id", "aliases", "upstream", "related", "withdrawn", "summary", "published",
-                             "severity") if v.get(k)}
+    out = {k: v[k] for k in ("id", "modified", "aliases", "upstream", "related", "withdrawn", "summary",
+                             "published", "severity") if v.get(k)}
     out["_compact"] = 1
     if v.get("details"):
         out["details"] = v["details"][:6000]
@@ -315,7 +315,9 @@ class DiskCache(object):
         h = hashlib.sha1(key.encode("utf-8")).hexdigest()
         return os.path.join(self.base, ns, h[:2], h + ".json")
 
-    def get(self, ns, key):
+    def get(self, ns, key, any_age=False):
+        """Cached value, None if missing or expired (any_age: also an expired
+        one - the caller checks it, e.g. by the record's 'modified')."""
         with self.lock:
             d = self.mem.get(ns)
             if d is not None and key in d:
@@ -323,7 +325,7 @@ class DiskCache(object):
                 return d[key]
         p = self._path(ns, key)
         try:
-            if time.time() - os.path.getmtime(p) > self.ttl:
+            if not any_age and time.time() - os.path.getmtime(p) > self.ttl:
                 return None
             with open(p) as fh:
                 v = json.load(fh)
@@ -354,10 +356,23 @@ class DiskCache(object):
         except (OSError, IOError):
             pass
 
+    # OSV records are kept beyond the expiry and used again as long as OSV
+    # reports the same 'modified' for them (OSV.vuln); unused for this long,
+    # they are deleted
+    KEEP_RECORDS_DAYS = 30
+
+    def touch(self, ns, key):
+        """Mark a cache file as used now (its expiry starts again)."""
+        try:
+            os.utime(self._path(ns, key), None)
+        except OSError:
+            pass
+
     def prune(self):
         """Delete expired cache files (they would be fetched again anyway)."""
-        limit = time.time() - self.ttl
+        now = time.time()
         for ns in ("osvq", "osvv", "nvd"):
+            limit = now - (self.KEEP_RECORDS_DAYS * 86400 if ns == "osvv" else self.ttl)
             for root, _dirs, files in os.walk(os.path.join(self.base, ns)):
                 for f in files:
                     if not (f.endswith(".json") or f.endswith(".tmp")):
@@ -384,6 +399,15 @@ class EcosystemUnknown(Exception):
     pass
 
 
+def _same_time(a, b):
+    """OSV timestamps of the same moment: querybatch gives microseconds, the
+    record nanoseconds (2026-12-05T16:47:32.988217Z / .988217180Z)."""
+    if not a or not b:
+        return False
+    cut = lambda t: re.sub(r"(\.\d{6})\d+", r"\1", t)
+    return cut(a) == cut(b)
+
+
 class OSV(object):
     BATCH = 1000            # max. queries per /v1/querybatch request
 
@@ -394,11 +418,20 @@ class OSV(object):
         self.bad_ecos = set()
         self.good_ecos = set()
 
-    def vuln(self, vid):
-        """Full record of one vuln (cache or GET /v1/vulns/<id>), None if gone."""
+    def vuln(self, vid, modified=None):
+        """Full record of one vuln (cache or GET /v1/vulns/<id>), None if gone.
+        modified: what OSV reports now for it (querybatch) - a cached record
+        with the same 'modified' is used also after the cache time: records
+        rarely change, and loading thousands of them one by one again every
+        day was most of the time of a CVE check."""
         v = self.cache.get("osvv", vid)
         if v is not None:
             return v
+        if modified:
+            v = self.cache.get("osvv", vid, any_age=True)
+            if v is not None and _same_time(v.get("modified"), modified):
+                self.cache.touch("osvv", vid)
+                return v
         try:
             v = self.http.request(self.url + "/vulns/" + urllib.parse.quote(vid, safe=""))
         except HttpError as e:
@@ -460,8 +493,7 @@ class OSV(object):
                     return
                 continue
             todo.append((eco, name, ver, k))
-        for i in range(0, len(todo), self.BATCH):
-            chunk = todo[i:i + self.BATCH]
+        def batch(chunk):
             body = {"queries": [{"package": {"name": n, "ecosystem": e}, "version": v}
                                 for e, n, v, _ in chunk]}
             try:
@@ -471,7 +503,13 @@ class OSV(object):
             for (e, n, v, k), res in zip(chunk, r.get("results") or []):
                 if res.get("next_page_token"):
                     continue    # many vulns: query() pages through them itself
-                self.cache.put("osvq", k, [x.get("id", "") for x in (res.get("vulns") or [])])
+                # with 'modified': vuln() reuses an unchanged record
+                self.cache.put("osvq", k, [[x.get("id", ""), x.get("modified", "")] for x in (res.get("vulns") or [])])
+        chunks = [todo[i:i + self.BATCH] for i in range(0, len(todo), self.BATCH)]
+        # a batch takes OSV seconds: a host with 5000 packages sends 5 of them
+        # at the same time instead of one after the other
+        with ThreadPoolExecutor(max_workers=min(4, len(chunks) or 1)) as pool:
+            list(pool.map(batch, chunks))
 
     def query(self, eco, name, version):
         """Returns all vulns (full records) that affect this version."""
@@ -480,7 +518,8 @@ class OSV(object):
         key = "%s|%s|%s" % (eco, name, version)
         ids = self.cache.get("osvq", key)
         if ids is not None:
-            return [v for v in (self.vuln(i) for i in ids) if v]
+            # entries: [id, modified] (querybatch) or id (single query, older caches)
+            return [v for v in (self.vuln(*i) if isinstance(i, list) else self.vuln(i) for i in ids) if v]
         vulns = []
         token = None
         while True:

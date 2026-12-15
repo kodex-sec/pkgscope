@@ -11,6 +11,7 @@ Run on the Salt master:
     ./pkgscope.py php --backend local     # without Salt, this host only
     ./pkgscope.py php --salt-cmd ../test/fake-salt   # Salt code path, no master
     ./pkgscope.py --web '*:8765'          # read-only web view (ps_web), https
+    ./pkgscope.py --cron -t '*'           # scan + CVE check + CSV without the UI (ps_cron)
 
 Python standard library only (curses), Python >= 3.6.
 """
@@ -391,6 +392,7 @@ class App(object):
             ("LOW", curses.COLOR_GREEN, bg, 0),
             ("ok", curses.COLOR_GREEN, bg, curses.A_BOLD),
             ("err", curses.COLOR_RED, bg, curses.A_BOLD),
+            # black on yellow, never bold: many terminals show bold black as grey
             ("field_f", curses.COLOR_BLACK, curses.COLOR_YELLOW, 0),
             ("tab_f", curses.COLOR_WHITE, curses.COLOR_BLUE, curses.A_BOLD),
             ("head", curses.COLOR_CYAN, bg, curses.A_BOLD),
@@ -814,10 +816,10 @@ class App(object):
         self.saved_run = None
         if comp == "*":
             self.message("Full scan (all packages) of '%s' started (%s)%s" % (
-                tgt, self.backend.name, (" - then showing '%s'" % self.view()) if self.view() else ""))
+                tgt, self.backend_label(), (" - then showing '%s'" % self.view()) if self.view() else ""))
         else:
             self.message("Deep search for '%s' on '%s' started (%s): packages, files, processes, containers"
-                         % (comp, tgt, self.backend.name))
+                         % (comp, tgt, self.backend_label()))
 
     def _keep_old(self, run, row, old, old_cve, comp):
         """A host failed (unreachable, timeout ...): keep its last good data,
@@ -876,7 +878,7 @@ class App(object):
         self.loaded = None
         self.saved_run = None
         self.dsel = self.dtop = 0
-        self.message("Rescan of '%s' started (%s)" % (m, self.backend.name))
+        self.message("Rescan of '%s' started (%s)" % (m, self.backend_label()))
 
     def cancel_scan(self):
         """Stop a running scan (Esc / x). Hosts already done keep their results.
@@ -1316,13 +1318,13 @@ class App(object):
         yb = H - bar_h - extra
         if msg:
             # all status information: yellow with black text above the key list
-            self.put(yb, 0, ((" ! " if self.msg_err else " ") + msg).ljust(W), self.A["field_f"] | curses.A_BOLD)
+            self.put(yb, 0, ((" ! " if self.msg_err else " ") + msg).ljust(W), self.A["field_f"])
             yb += 1
         if progress:
             line, scanning = progress
             hint = "  Esc: cancel " if scanning else ""
             line = line[:max(0, W - len(hint))]
-            self.put(yb, 0, line.ljust(W - len(hint)) + hint, self.A["field_f"] | curses.A_BOLD)
+            self.put(yb, 0, line.ljust(W - len(hint)) + hint, self.A["field_f"])
 
         # Footer: the key list
         for i, line in enumerate(self.key_bar(W)):
@@ -1356,7 +1358,7 @@ class App(object):
         scr.refresh()
 
     def backend_label(self):
-        return {"salt": "Salt", "ssh": "SSH", "local": "Local", "salt+ssh": "Salt+SSH"}.get(
+        return {"salt": "Salt", "ssh": "SSH", "local": "Local", "salt+ssh": "Salt, then SSH"}.get(
             self.backend.name, self.backend.name)
 
     def now_scanning(self, run, W):
@@ -1390,7 +1392,10 @@ class App(object):
         """'SSH running: 2/3 hosts 0:42', 'SSH done: 3/3 hosts in 2:07' ..."""
         el = int(run.elapsed())
         t = "%d:%02d" % (el // 60, el % 60)
-        b = self.backend_label()
+        # salt+ssh: the connection in use now (Salt, then SSH), not both
+        b = run.part or self.backend_label()
+        if run.state not in ("starting", "running") and run.by:
+            b = " + ".join("%s %d" % (k, run.by[k]) for k in ("Salt", "SSH") if run.by.get(k)) or b
         if run.rescan:
             return {"starting": "%s rescan of %s running  %s" % (b, run.rescan, t),
                     "running": "%s rescan of %s running  %s" % (b, run.rescan, t),
@@ -2058,7 +2063,7 @@ class App(object):
         self.tab = 3
         self.dsel = self.dtop = 0
         self.message("Deep search for '%s' on %s started (%s) - results in tab 4, the full scan stays"
-                     % (comp, label, self.backend.name))
+                     % (comp, label, self.backend_label()))
 
     def drop_deep(self, m, since):
         """A new scan of host m came back: its deep search from before is
@@ -3038,7 +3043,7 @@ class App(object):
         for i, line in enumerate(c["lines"]):
             self.put(y + 1 + i, x + 3, line.ljust(w - 6), 0, w - 6)
         keys = "y / Enter: yes      " + "".join("%s: %s      " % (k, v[0]) for k, v in sorted(c.get("extra", {}).items()))
-        self.put(y + h - 2, x + 3, (keys + "n / Esc: no").ljust(w - 6), self.A["field_f"] | curses.A_BOLD, w - 6)
+        self.put(y + h - 2, x + 3, (keys + "n / Esc: no").ljust(w - 6), self.A["field_f"], w - 6)
 
     def ask_recheck_cves(self, clear_cache=False):
         """c / C: the CVE check of all hosts can take minutes - ask first."""
@@ -3601,6 +3606,11 @@ def main():
                     help="read-only web view of the saved full scan of the target instead of the "
                          "console UI: --web 8765 (this host only), --web '*:8765' (from other "
                          "machines, by host name) - scans nothing, see README")
+    ap.add_argument("--cron", action="store_true",
+                    help="no console UI: full scan of the target, CVE check, result saved, CVE and package "
+                         "lists written as CSV - for cron, see README")
+    ap.add_argument("--csv-dir", metavar="DIR",
+                    help="--cron: directory of the CSV files (default: exports/ in the results directory)")
     ap.add_argument("--web-cert", metavar="FILE", help="TLS certificate (PEM) for --web: https instead of http")
     ap.add_argument("--web-key", metavar="FILE", help="private key of --web-cert, if not in the same file")
     ap.add_argument("--version", action="version", version="pkgscope %s" % VERSION)
@@ -3648,6 +3658,15 @@ def main():
         except (ValueError, OSError) as e:
             print("--web: %s" % e, file=sys.stderr)
             return 2
+    if args.cron:
+        # scan without the console (cron): same code as R, then CSV (ps_cron)
+        import ps_cron
+        ps_log.setup(cfg, VERSION)
+        try:
+            return ps_cron.run(sys.modules[__name__], cfg, args.target or cfg.get("default_target", "*") or "*",
+                               csv_dir=args.csv_dir, cve=not args.no_cve)
+        except KeyboardInterrupt:
+            return 130
     if not sys.stdout.isatty():
         print("pkgscope needs a terminal (TTY).", file=sys.stderr)
         return 2

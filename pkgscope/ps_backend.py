@@ -113,6 +113,8 @@ class Run(object):
         self.on_row = None            # callback(row) for new results
         self.expected_list = None
         self.stdout_tail = ""         # non-JSON output (e.g. "No minions matched")
+        self.part = None              # salt+ssh: "Salt" or "SSH" - the connection used right now
+        self.by = {}                  # salt+ssh: hosts per connection {"Salt": n, "SSH": n}
 
     def add_row(self, row):
         with self.lock:
@@ -770,8 +772,10 @@ class CombinedBackend(object):
             if row.get("error") and row["minion"] in fallback:
                 held[row["minion"]] = row
                 return
+            run.by["Salt"] = run.by.get("Salt", 0) + 1
             run.add_row(row)
         if minions != [] and not run._cancel:
+            run.part = "Salt"
             sub = self._sub(run, salt_row)
             sub.expected_list = minions
             self.salt._worker(sub)
@@ -798,7 +802,9 @@ class CombinedBackend(object):
                 row["notes"] = list(row.get("notes") or []) + [
                     "scanned via ssh (%s)%s" % (os.path.basename(self.path),
                                                 "; Salt did not reach the minion" if m else "")]
+                run.by["SSH"] = run.by.get("SSH", 0) + 1
                 run.add_row(row)
+            run.part = "SSH"
             sub = self._sub(run, ssh_row)
             sub.scan_target = "L@" + ",".join(todo)
             self.ssh._worker(sub)
@@ -809,6 +815,7 @@ class CombinedBackend(object):
                 run.stderr += ("\n" if run.stderr else "") + sub.stderr
         elif held:
             for row in held.values():           # cancelled before ssh
+                run.by["Salt"] = run.by.get("Salt", 0) + 1
                 run.add_row(row)
         if ssh_note:
             errs.append(ssh_note)

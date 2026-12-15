@@ -37,6 +37,8 @@ servers, and the servers need no internet access.
   failed CVE queries are shown as `incomplete` and never as clean, scans can
   be cancelled at any time (`Esc`).
 - **Exports** - CSV of the packages or of the CVEs.
+- **Cron** (`--cron`) - full scan, CVE check and CSV files without the UI,
+  e.g. every night.
 - **Web view** (`--web`) - the saved results in the browser, read only:
   the same filters, tabs and exports, for colleagues without a shell.
 - **Settings page** (`S`) for the connection, what is scanned, limits,
@@ -118,6 +120,12 @@ on the Salt master while scans run in the console:
 ./pkgscope/pkgscope.py --web 8765     # this host only
 ```
 
+**Every night** - scan, CVE check and CSV files without the UI:
+
+```bash
+15 2 * * *  /opt/pkgscope/pkgscope/pkgscope.py --cron >> /var/log/pkgscope-cron.log 2>&1
+```
+
 **Try it without servers** - fake-salt simulates several minions with the
 local host's data:
 
@@ -135,7 +143,8 @@ env FAKE_SALT_MINIONS=web01,web02,db01 ./pkgscope/pkgscope.py --backend fake
 2. The UI matches the package versions against OSV.dev (batched, cached)
    and shows the results per host, package, container and CVE.
 3. The result is saved in `results/` and loaded at the next start; CVE data
-   older than 24 h is matched again without a new scan.
+   older than 24 h is matched again without a new scan (unchanged
+   vulnerability records are reused, so this takes seconds, not minutes).
 
 The help page (`?`) lists every command that runs on the hosts.
 
@@ -168,6 +177,7 @@ pkgscope/                     console UI
   ps_data.py                  data logic: packages, CVEs, kernels, containers
   ps_config.py                configuration
   ps_web.py, ps_web.html      read-only web view (--web)
+  ps_cron.py                  scan without the UI (--cron)
 salt/pkgscope/                for the Salt file server
   pkgscope-check.sh           check script that runs on the hosts
 test/fake-salt                stand-in for the salt CLI (testing without a Salt master)

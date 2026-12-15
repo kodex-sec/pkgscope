@@ -23,6 +23,37 @@ REC = {
 }
 
 
+class UnchangedRecords(unittest.TestCase):
+    def test_same_time(self):
+        self.assertTrue(V._same_time("2026-12-05T16:47:32.988217Z", "2026-12-05T16:47:32.988217180Z"))
+        self.assertFalse(V._same_time("2026-12-05T16:47:32.988217Z", "2026-12-06T10:00:00.000001Z"))
+        self.assertFalse(V._same_time("", "2026-12-05T16:47:32Z"))
+
+    def test_expired_record_reused_while_unchanged(self):
+        tmp = tempfile.mkdtemp()
+        cache = V.DiskCache(tmp, 24)
+        rec = dict(REC, modified="2026-12-05T16:47:32.988217180Z")
+        cache.put("osvv", rec["id"], rec)
+        p = cache._path("osvv", rec["id"])
+        os.utime(p, (0, 0))                                 # older than the cache time
+        cache.mem = {}
+
+        class Http(object):
+            calls = 0
+
+            def request(self, url, data=None):
+                Http.calls += 1
+                return dict(REC, modified="2026-12-09T08:00:00Z")
+        osv = V.OSV({"osv_url": "https://x/v1"}, Http(), cache)
+        self.assertEqual(osv.vuln(rec["id"], "2026-12-05T16:47:32.988217Z")["id"], rec["id"])
+        self.assertEqual(Http.calls, 0)                     # unchanged: no request
+        self.assertGreater(os.path.getmtime(p), 1)          # and kept for another cache time
+        cache.mem = {}
+        os.utime(p, (0, 0))
+        self.assertEqual(osv.vuln(rec["id"], "2026-12-09T08:00:00Z")["modified"], "2026-12-09T08:00:00Z")
+        self.assertEqual(Http.calls, 1)                     # changed at OSV: loaded again
+
+
 class CompactRecords(unittest.TestCase):
     def test_same_entries(self):
         full = V.osv_entries(REC, "Rocky Linux:9", ["x"])
