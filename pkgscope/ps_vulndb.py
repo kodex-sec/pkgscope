@@ -21,6 +21,7 @@ import os
 import queue
 import re
 import shutil
+import sys
 import socket
 import threading
 import time
@@ -449,9 +450,12 @@ class DiskCache(object):
                     except OSError:
                         pass
 
+    epoch = 0                   # counts clear(): worker processes drop their memory then
+
     def clear(self):
         with self.lock:
             self.mem = {}
+            self.epoch += 1
         for ns in ("osvq", "osvv", "nvd"):
             shutil.rmtree(os.path.join(self.base, ns), ignore_errors=True)
 
@@ -881,13 +885,15 @@ def _apply_severity(results, source):
 
 
 class CveChecker(object):
-    def __init__(self, cfg):
+    def __init__(self, cfg, child=False):
+        """child: the checker inside a worker process (no queue, no workers)."""
         self.cfg = cfg
         http = Http(cfg)
         self.cache = DiskCache(os.path.join(ps_config.cache_path(cfg), "vuln"), cfg.get("cache_ttl_hours", 24))
-        pr = threading.Thread(target=self.cache.prune)      # expired answers, in the background
-        pr.daemon = True
-        pr.start()
+        if not child:
+            pr = threading.Thread(target=self.cache.prune)      # expired answers, in the background
+            pr.daemon = True
+            pr.start()
         self.osv = OSV(cfg, http, self.cache)
         self.nvd = NVD(cfg, http, self.cache)
         self.results = {}       # minion -> {"state", "matches", "notes", "ecos"}
@@ -903,10 +909,23 @@ class CveChecker(object):
         self.memo = collections.OrderedDict()
         self.memo_lock = threading.Lock()
         self.memo_hits = 0
+        self.check_id = 0           # +1 when a check is finished (worker processes clear their memo)
+        if child:
+            return
+        # Full scans are checked in worker processes, one host each, on all
+        # cores (cve_processes, default: the number of cores, up to 8): the
+        # matching, JSON and the cache reads are CPU work, and in one Python
+        # process all threads share one core. Deep searches (NVD with its
+        # rate limit) and Python 3.6 stay in threads.
+        n = cfg.get("cve_processes")
+        n = (os.cpu_count() or 1) if n in (None, "", 0, "0", "auto") else n
+        self.nproc = max(1, min(8, int(n))) if sys.version_info >= (3, 7) else 1
+        self.procs = None
+        self.procs_lock = threading.Lock()
         # hosts checked at the same time: the check waits on the network
         # (queries, records), one host after the other left most of it idle
         self.active = 0
-        for _ in range(max(1, min(16, int(cfg.get("cve_parallel_hosts", 4))))):
+        for _ in range(max(self.nproc, min(16, int(cfg.get("cve_parallel_hosts", 4))))):
             t = threading.Thread(target=self._worker)
             t.daemon = True
             t.start()
@@ -934,7 +953,34 @@ class CveChecker(object):
             if len(self.memo) > self.MEMO_LIMIT:
                 self.memo.popitem(last=False)
 
+    def _check(self, row, comp):
+        """check_row in a worker process (full scan, several cores), else here."""
+        if comp == "*" and self.nproc > 1:
+            try:
+                return self._process_pool().submit(
+                    _proc_check, self.check_id, self.cache.epoch, row, comp).result()
+            except Exception as e:      # a process died (memory?): this host in threads
+                log.warning("CVE check %s: worker process failed (%s: %s) - checked in this process",
+                            row["minion"], type(e).__name__, e)
+                with self.procs_lock:
+                    self.procs = None
+        return self.check_row(row, comp)
+
+    def _process_pool(self):
+        with self.procs_lock:
+            if self.procs is None:
+                import multiprocessing
+                from concurrent.futures import ProcessPoolExecutor
+                cfg = json.loads(json.dumps(self.cfg, default=str))
+                # spawn, not fork: forking a process with running threads can hang
+                self.procs = ProcessPoolExecutor(max_workers=self.nproc,
+                                                 mp_context=multiprocessing.get_context("spawn"),
+                                                 initializer=_proc_init, initargs=(cfg,))
+                log.info("CVE check: %d worker processes", self.nproc)
+            return self.procs
+
     def _memo_clear(self):
+        self.check_id += 1
         with self.memo_lock:
             if self.memo:
                 log.info("CVE check: %d queries evaluated, %d answers reused for further hosts",
@@ -996,7 +1042,7 @@ class CveChecker(object):
             t0 = time.time()
             try:
                 with activity("CVE check %s" % row["minion"]):
-                    matches, notes, ecos, failed = self.check_row(row, comp)
+                    matches, notes, ecos, failed = self._check(row, comp)
                 log.info("CVE check %s: %d matches%s in %.0fs, memory %s", row["minion"], len(matches),
                          (", %d queries failed" % failed) if failed else "", time.time() - t0, mem_text())
                 res = {"state": "incomplete" if failed else "done", "matches": matches, "notes": notes,
@@ -1197,3 +1243,36 @@ class CveChecker(object):
         if failed:
             notes.insert(0, "CVE check incomplete: %d of %d queries failed - 'c' checks again" % (failed, len(tasks)))
         return matches, notes, all_ecos, failed
+
+
+# --- Worker processes (CveChecker._check) -------------------------------------
+_PROC = None        # the checker of this worker process
+
+
+def _proc_init(cfg):
+    global _PROC
+    try:
+        # the same log file; the parent rotates it
+        import logging.handlers  # noqa: F401
+        import ps_log
+        h = logging.FileHandler(os.path.join(ps_log.log_path(cfg), "pkgscope.log"))
+        h.setFormatter(logging.Formatter("%(asctime)s %(levelname)-5s [cve-" + str(os.getpid())
+                                         + " %(threadName)s] %(message)s"))
+        log.addHandler(h)
+        log.setLevel(logging.DEBUG if cfg.get("log_debug") else logging.INFO)
+    except Exception:
+        pass
+    _PROC = CveChecker(cfg, child=True)
+
+
+def _proc_check(check_id, epoch, row, comp):
+    p = _PROC
+    if p.cache.epoch != epoch:          # the cache was cleared (C): drop what this process holds
+        with p.cache.lock:
+            p.cache.mem = {}
+        p.cache.epoch = epoch
+        p.osv.bad_ecos.clear()
+    if p.check_id != check_id:          # a new check: answers are read from the cache again
+        p._memo_clear()
+        p.check_id = check_id
+    return p.check_row(row, comp)

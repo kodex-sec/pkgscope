@@ -24,6 +24,27 @@ REC = {
 }
 
 
+class WorkerProcesses(unittest.TestCase):
+    def test_full_scan_checked_in_a_process(self):
+        # no packages: no network, but the whole way through a worker process
+        tmp = tempfile.mkdtemp()
+        cfg = ps_config.load()
+        cfg.update({"cache_dir": tmp, "log_dir": tmp, "cve_processes": 2, "use_nvd": False})
+        c = V.CveChecker(cfg)
+        row = {"minion": "h1", "os_id": "debian", "os_version_id": "12", "findings": [], "containers": []}
+        try:
+            c.submit(row, "*")
+            for _ in range(600):
+                if not c.busy():
+                    break
+                V.time.sleep(0.1)
+            self.assertEqual(c.get("h1")["state"], "done")
+            self.assertIsNotNone(c.procs)                   # checked in a worker process
+        finally:
+            if c.procs:
+                c.procs.shutdown()
+
+
 class HttpClient(unittest.TestCase):
     """Keep-alive, gzip, retry on 429, a connection closed by the server."""
     def setUp(self):
