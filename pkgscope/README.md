@@ -267,6 +267,32 @@ Targets with ssh: `*`, globs such as `web*` and lists `L@host1,host2` (also
 from the minion picker `T`). Grain targets such as `G@os_family:Debian`
 need Salt.
 
+### Salt and ssh together
+
+Some hosts have a Salt minion, others can only be reached by ssh. With the
+connection `salt` and a hosts file (found as above), every full scan,
+rescan (`r`) and deep search (`F6`/`F7`) runs in two steps:
+
+1. Salt, for the minions of the target.
+2. Then ssh, for the hosts of the hosts file that Salt did not scan:
+   hosts without a minion, and minions that did not answer (their ssh
+   result keeps the minion name; if ssh fails too, the error names both).
+
+A machine that is a minion and in the hosts file is scanned once - by
+Salt, by ssh only when Salt did not reach it. Hosts and minions are the
+same machine when their names are equal (case-insensitive) or their short
+names are (`db01` / `db01.example.com`). The host table shows all hosts
+together; the notes (tab 5) of a host scanned by ssh say so, the info
+(`i`) shows the connection as `salt+ssh`.
+
+Globs and `L@` lists select the hosts of both; a grain target
+(`G@os_family:Debian`) only selects minions, the hosts without a minion
+are then skipped (the status line says so).
+
+Switch it off on the settings page (`S`, "salt: then ssh for the hosts of
+the hosts file Salt does not reach") or with `"salt_with_ssh": false`. The
+connection `fake` never adds ssh (its demo data stays without real hosts).
+
 ### Unit tests
 
 The data logic (`ps_data.py`: counting per package version, CVE tab rows,
@@ -446,6 +472,7 @@ Loaded in this order: `/etc/pkgscope.json`,
 |---|---|
 | `backend` | `salt` (default), `ssh`, `local`, `fake` (also via `--backend`) |
 | `salt_cmd` | e.g. `["sudo", "salt"]` (also via `--salt-cmd`) |
+| `salt_with_ssh` | with `backend` `salt` and a hosts file: then ssh for the hosts Salt does not reach (default `true`, see "Salt and ssh together") |
 | `ssh_hosts_file`, `ssh_cmd`, `ssh_parallel` | hosts CSV (also `--hosts`), ssh command with options, hosts in parallel |
 | `script_src` | path of the check script in the Salt file server |
 | `timeout`, `batch`, `check_args` | Salt timeout, batch size, arguments for `pkgscope-check.sh` |

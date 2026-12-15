@@ -143,6 +143,8 @@ class Run(object):
         """Stop the run: the scan processes and everything they started
         (bash, docker/podman exec ...) - they run in their own process group."""
         self._cancel = True
+        for sub in list(getattr(self, "_subs", [])):    # salt+ssh: the part running now
+            sub.cancel()
         procs = [p for p in [self._proc] + list(getattr(self, "_procs", [])) if p]
         for p in procs:
             kill_tree(p)
@@ -340,7 +342,8 @@ class SaltBackend(object):
         start_worker(self._worker, run)
 
     def _worker(self, run):
-        lst = self.preview(run.scan_target)
+        # salt+ssh already asked for the minions of the target
+        lst = run.expected_list if run.expected_list is not None else self.preview(run.scan_target)
         if lst is not None:
             run.expected = len(lst)
             run.expected_list = lst
@@ -680,6 +683,149 @@ class SSHBackend(object):
         run.state = "cancelled" if run._cancel else "done"
 
 
+def _short(name):
+    return (name or "").lower().split(".")[0]
+
+
+def minion_for(host, minions):
+    """The Salt minion that is the same machine as a host of the hosts file:
+    the same name (case-insensitive), else the same short name
+    (web01 / web01.example.com) - or None."""
+    h = host.lower()
+    for m in minions:
+        if m.lower() == h:
+            return m
+    for m in minions:
+        if _short(m) == _short(host):
+            return m
+    return None
+
+
+class CombinedBackend(object):
+    """Salt and ssh together (backend 'salt' with a hosts file): first Salt
+    for its minions, then ssh for the hosts of the hosts file that Salt did
+    not scan - hosts without a minion, and minions that did not answer. A
+    machine that is both is scanned once; its row keeps the minion name."""
+    name = "salt+ssh"
+
+    def __init__(self, cfg, salt=None, ssh=None):
+        self.cfg = cfg
+        self.salt = salt or SaltBackend(cfg)
+        self.ssh = ssh or SSHBackend(cfg)
+        self.path = self.ssh.path
+
+    def preview(self, target):
+        names = list(self.salt.preview(target) or [])
+        try:
+            extra = self.ssh.preview(target)
+        except (OSError, IOError, ValueError):
+            extra = []
+        return names + [h for h in extra if not minion_for(h, names)]
+
+    def start(self, run):
+        start_worker(self._worker, run)
+
+    def _sub(self, run, on_row):
+        sub = Run(run.component, run.target)
+        sub.scan_target = run.scan_target
+        sub.on_row = on_row
+        sub.set_phase = run.set_phase           # ssh steps show in the main run
+        run._subs.append(sub)
+        return sub
+
+    def _worker(self, run):
+        run._subs = []
+        run.state = "running"
+        tgt = run.scan_target
+        # what each part will scan
+        minions = self.salt.preview(tgt)        # None: unknown (salt is asked anyway)
+        ssh_note = ""
+        try:
+            names = [h["host"] for h in self.ssh.hosts()]
+        except (OSError, IOError, ValueError) as e:
+            names, ssh_note = [], "hosts file %s: %s" % (self.path, e)
+        try:
+            ssh_names = match_target(names, tgt)
+        except ValueError:
+            # grain/compound target: hosts without a minion have no grains
+            ssh_names = []
+            if any(not minion_for(h, minions or []) for h in names):
+                ssh_note = "grain target: the hosts of %s without a Salt minion are not scanned" % (
+                    os.path.basename(self.path))
+        # a minion of the target with another name in the hosts file
+        # (db01 / db01.example.com): its ssh twin, in case Salt does not reach it
+        ssh_names += [h for h in names if h not in ssh_names and minion_for(h, minions or [])]
+        twin = dict((h, minion_for(h, minions or [])) for h in ssh_names)     # ssh host -> minion
+        only_ssh = [h for h in ssh_names if not twin[h]]
+        run.expected_list = list(minions or []) + only_ssh
+        run.expected = len(run.expected_list)
+        errs, cmds = [], []
+
+        # 1. Salt - an error of a minion that is also in the hosts file is
+        # held back: ssh tries it next
+        held = {}
+        fallback = dict((m, h) for h, m in twin.items() if m)
+
+        def salt_row(row):
+            if row.get("error") and row["minion"] in fallback:
+                held[row["minion"]] = row
+                return
+            run.add_row(row)
+        if minions != [] and not run._cancel:
+            sub = self._sub(run, salt_row)
+            sub.expected_list = minions
+            self.salt._worker(sub)
+            cmds.append(sub.cmdline)
+            if sub.state == "error" and sub.error:
+                errs.append("Salt: %s" % sub.error)
+            if sub.stderr.strip():
+                run.stderr += sub.stderr
+
+        # 2. ssh: hosts without a minion, and minions Salt did not reach
+        # (without a Salt preview the minions are only known now: no host twice)
+        answered = [m for m, r in run.snapshot().items() if not r.get("error")]
+        todo = [h for h in only_ssh if not minion_for(h, answered)] + [fallback[m] for m in held]
+        if todo and not run._cancel:
+            name_of = dict((fallback[m], m) for m in held)       # ssh host -> row name (the minion)
+
+            def ssh_row(row):
+                h = row["minion"]
+                m = name_of.get(h)
+                if m:
+                    row = dict(row, minion=m)
+                    if row.get("error"):
+                        row["error"] = ("Salt: %s; ssh: %s" % (held[m].get("error", ""), row["error"]))[:400]
+                row["notes"] = list(row.get("notes") or []) + [
+                    "scanned via ssh (%s)%s" % (os.path.basename(self.path),
+                                                "; Salt did not reach the minion" if m else "")]
+                run.add_row(row)
+            sub = self._sub(run, ssh_row)
+            sub.scan_target = "L@" + ",".join(todo)
+            self.ssh._worker(sub)
+            cmds.append(sub.cmdline)
+            if sub.state == "error" and sub.error:
+                errs.append("ssh: %s" % sub.error)
+            if sub.stderr.strip():
+                run.stderr += ("\n" if run.stderr else "") + sub.stderr
+        elif held:
+            for row in held.values():           # cancelled before ssh
+                run.add_row(row)
+        if ssh_note:
+            errs.append(ssh_note)
+
+        run.cmdline = "  +  ".join(c for c in cmds if c)
+        run.finished = time.time()
+        if run._cancel:
+            run.state = "cancelled"
+        elif not run.rows:
+            run.state = "error"
+            run.error = "; ".join(errs) or "No hosts found / no return"
+        else:
+            run.state = "done"
+            if errs:
+                run.error = "; ".join(errs)
+
+
 def salt_available(cfg):
     """True if the configured salt command can be found (the binary after
     sudo/env and their options)."""
@@ -704,6 +850,9 @@ def backend_problem(cfg):
 
 def make_backend(cfg):
     b = cfg.get("backend")
+    if (b or "salt") == "salt" and cfg.get("salt_with_ssh", True) and os.path.isfile(hosts_file(cfg)):
+        # Salt, and ssh for the hosts of the hosts file that Salt does not reach
+        return CombinedBackend(cfg)
     if b == "local":
         return LocalBackend(cfg)
     if b == "ssh":

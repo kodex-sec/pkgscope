@@ -34,5 +34,97 @@ class ParseReturn(unittest.TestCase):
         self.assertIn("max_event_size", r["error"])
 
 
+
+class StubSalt(object):
+    """Minions of a target; the 'down' ones do not respond."""
+    def __init__(self, minions, down=()):
+        self.minions, self.down = minions, set(down)
+
+    def preview(self, target):
+        return B.match_target(self.minions, target) if not target.startswith("G@") else list(self.minions)
+
+    def _worker(self, run):
+        for m in run.expected_list:
+            run.add_row(B.parse_return(m, "Host did not respond") if m in self.down
+                        else B.parse_return(m, {"retcode": 0, "stdout": json.dumps(RES)}))
+        run.state = "done"
+
+
+class StubSsh(object):
+    path = "/x/hosts.csv"
+
+    def __init__(self, hosts, dead=()):
+        self.names, self.dead = hosts, set(dead)
+        self.scanned = []
+
+    def hosts(self):
+        return [{"host": h, "user": "", "port": ""} for h in self.names]
+
+    def _worker(self, run):
+        for h in B.match_target(self.names, run.scan_target):
+            self.scanned.append(h)
+            run.add_row(B.parse_return(h, "ssh: connect refused") if h in self.dead
+                        else B.parse_return(h, {"retcode": 0, "stdout": json.dumps(RES)}))
+        run.state = "done"
+
+
+class SaltAndSsh(unittest.TestCase):
+    def run_(self, salt, ssh, target="*"):
+        b = B.CombinedBackend({}, salt=salt, ssh=ssh)
+        run = B.Run("*", target)
+        b._worker(run)
+        return run
+
+    def test_minion_for(self):
+        self.assertEqual(B.minion_for("WEB01", ["web01"]), "web01")
+        self.assertEqual(B.minion_for("db01.example.com", ["db01", "web01"]), "db01")
+        self.assertIsNone(B.minion_for("app01", ["db01"]))
+
+    def test_ssh_only_for_hosts_salt_does_not_scan(self):
+        ssh = StubSsh(["web01", "db01.example.com", "app01", "dead01"], dead=["dead01"])
+        run = self.run_(StubSalt(["web01", "db01"], down=["db01"]), ssh)
+        self.assertEqual(run.state, "done")
+        self.assertEqual(sorted(run.rows), ["app01", "db01", "dead01", "web01"])
+        self.assertNotIn("web01", ssh.scanned)                  # answered by Salt: not twice
+        self.assertEqual(sorted(ssh.scanned), ["app01", "db01.example.com", "dead01"])
+        db = run.rows["db01"]                                   # Salt failed, ssh took over: minion name
+        self.assertFalse(db["error"])
+        self.assertTrue(any("Salt did not reach" in n for n in db["notes"]))
+        self.assertIn("ssh", run.rows["dead01"]["error"])
+        self.assertEqual(run.rows["web01"]["notes"], [])
+
+    def test_both_fail(self):
+        run = self.run_(StubSalt(["db01"], down=["db01"]), StubSsh(["db01"], dead=["db01"]))
+        self.assertIn("Salt: Host did not respond; ssh:", run.rows["db01"]["error"])
+
+    def test_rescan_of_a_twin(self):
+        # the row is named after the minion, the hosts file has the long name
+        ssh = StubSsh(["db01.example.com"])
+        run = self.run_(StubSalt(["db01"], down=["db01"]), ssh, "L@db01")
+        self.assertEqual(list(run.rows), ["db01"])
+        self.assertFalse(run.rows["db01"]["error"])
+
+    def test_grain_target(self):
+        ssh = StubSsh(["web01", "app01"])
+        run = self.run_(StubSalt(["web01"]), ssh, "G@os:Debian")
+        self.assertEqual(list(run.rows), ["web01"])
+        self.assertEqual(ssh.scanned, [])
+        self.assertIn("without a Salt minion are not scanned", run.error)
+
+    def test_only_with_salt_and_a_hosts_file(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".csv") as fh:
+            fh.write("host\napp01\n")
+            fh.flush()
+            cfg = {"backend": "salt", "ssh_hosts_file": fh.name, "salt_cmd": ["salt"]}
+            self.assertEqual(B.make_backend(cfg).name, "salt+ssh")
+            self.assertEqual(B.make_backend(dict(cfg, salt_with_ssh=False)).name, "salt")
+            self.assertEqual(B.make_backend(dict(cfg, backend="fake")).name, "fake-salt")   # demo: never real hosts
+            self.assertEqual(B.make_backend(dict(cfg, backend="ssh")).name, "ssh")
+        from unittest import mock
+        with mock.patch.object(B, "hosts_file", return_value="/nonexistent/h.csv"):     # no hosts file anywhere
+            self.assertEqual(B.make_backend({"backend": "salt", "salt_cmd": ["salt"]}).name, "salt")
+
+
 if __name__ == "__main__":
     unittest.main()

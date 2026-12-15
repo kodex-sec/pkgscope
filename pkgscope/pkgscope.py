@@ -1173,7 +1173,9 @@ class App(object):
 
     def info_popup(self):
         cfg = self.cfg
-        L = ["Backend:        %s" % self.backend.name,
+        L = ["Backend:        %s%s" % (self.backend.name, (
+                 "  (Salt, then ssh for the hosts of %s that Salt does not reach)"
+                 % ps_config.short_path(self.backend.path)) if self.backend.name == "salt+ssh" else ""),
              "Config:         %s" % (", ".join(ps_config.short_path(f) for f in cfg.get("_loaded_from") or [])
                                   or "defaults only"),
              "Results:        %s" % ps_config.short_path(ps_backend.results_dirs(cfg)[0]),
@@ -1354,7 +1356,8 @@ class App(object):
         scr.refresh()
 
     def backend_label(self):
-        return {"salt": "Salt", "ssh": "SSH", "local": "Local"}.get(self.backend.name, self.backend.name)
+        return {"salt": "Salt", "ssh": "SSH", "local": "Local", "salt+ssh": "Salt+SSH"}.get(
+            self.backend.name, self.backend.name)
 
     def now_scanning(self, run, W):
         """'db01: container podman:nginx-1 . web01: host packages +2' - hosts being
@@ -1398,7 +1401,7 @@ class App(object):
         exp = "/%d" % run.expected if run.expected else ""
         return {"starting": "%s starting  %s" % (b, t),
                 "running": "%s running: %d%s hosts  %s" % (b, n, exp, t),
-                "done": "%s done: %d%s hosts in %s" % (b, n, exp, t),
+                "done": "%s done: %d%s hosts in %s%s" % (b, n, exp, t, (" - " + run.error) if run.error else ""),
                 "cancelled": "Scan cancelled (%d hosts finished)" % n,
                 }.get(run.state, "%s ERROR: %s" % (b, run.error))
 
@@ -2397,6 +2400,7 @@ class App(object):
     SETTINGS = [
         ("head", None, "Connection (asked at the first start)", None),
         ("value", "backend", "How the hosts are checked", ["salt", "ssh", "local", "fake"]),
+        ("flag", "salt_with_ssh", "salt: then ssh for the hosts of the hosts file Salt does not reach", None),
         ("value", "ssh_hosts_file", "ssh: hosts file (empty = hosts.csv in the usual places)", "str"),
         ("value", "salt_cmd", "Salt command (e.g. sudo salt)", "cmd"),
         ("value", "script_src", "Salt: check script in the file server", "str"),
@@ -2564,7 +2568,7 @@ class App(object):
                     upd[r["key"]] = r["val"]
         upd["search_paths"] = [r["path"] for r in rows if r["kind"] == "path" and r["on"]]
         upd["search_paths_extra"] = [r["path"] for r in rows if r["kind"] == "path" and r["own"]]
-        conn_keys = ("backend", "ssh_hosts_file", "salt_cmd", "ssh_cmd", "script_src")
+        conn_keys = ("backend", "salt_with_ssh", "ssh_hosts_file", "salt_cmd", "ssh_cmd", "script_src")
         old = dict((k, self.cfg.get(k)) for k in conn_keys)
         self.cfg.update(upd)
         # command line options stay in force for this run unless changed here

@@ -24,6 +24,7 @@ DEFAULTS = {
     "ssh_hosts_file": "",                   # hosts CSV for backend ssh (default: ~/.config/pkgscope/hosts.csv, <repo>/hosts.csv)
     "ssh_cmd": ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"],
     "ssh_parallel": 10,                     # hosts checked at the same time
+    "salt_with_ssh": True,                  # backend salt + hosts file: ssh for the hosts Salt does not reach
     "salt_cmd": ["salt"],                   # e.g. ["sudo", "salt"] or test/fake-salt
     "script_src": "salt://pkgscope/pkgscope-check.sh",
     "local_script": os.path.join(os.path.dirname(HERE), "salt", "pkgscope",
