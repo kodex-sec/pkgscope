@@ -11,7 +11,9 @@
 """
 import collections
 import functools
+import gzip
 import hashlib
+import http.client
 import json
 import logging
 import math
@@ -191,6 +193,12 @@ class HttpError(Exception):
 
 
 class Http(object):
+    """JSON over HTTPS. Without a proxy each thread keeps its connection to
+    a server open (keep-alive): a new TLS connection for every one of
+    thousands of requests took half of the time. Answers are asked for
+    gzip-compressed (OSV answers for kernel packages are 10 MB of JSON).
+    With a proxy (setting or HTTPS_PROXY) urllib does the work, as before."""
+
     def __init__(self, cfg):
         self.timeout = cfg.get("http_timeout", 30)
         handlers = []
@@ -198,9 +206,69 @@ class Http(object):
             handlers.append(urllib.request.ProxyHandler(
                 {"http": cfg["proxy"], "https": cfg["proxy"]}))
         self.opener = urllib.request.build_opener(*handlers)
+        self.proxied = bool(cfg.get("proxy") or urllib.request.getproxies().get("https"))
+        self.local = threading.local()          # per thread: (scheme, host, port) -> connection
+
+    def _conn(self, u):
+        conns = self.local.__dict__.setdefault("conns", {})
+        key = (u.scheme, u.hostname, u.port)
+        c = conns.get(key)
+        if c is None:
+            cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+            c = conns[key] = cls(u.hostname, u.port, timeout=self.timeout)
+        return c, key
+
+    def _drop(self, key):
+        c = self.local.__dict__.get("conns", {}).pop(key, None)
+        if c is not None:
+            try:
+                c.close()
+            except Exception:
+                pass
+
+    def _send(self, url, body, hdr):
+        """-> (status, raw body, error text). Keep-alive connection; a
+        connection the server closed meanwhile is opened again once."""
+        if self.proxied:
+            req = urllib.request.Request(url, data=body, headers=hdr)
+            try:
+                resp = self.opener.open(req, timeout=self.timeout)
+                try:
+                    return resp.status, _unzip(resp.read(), resp.headers.get("Content-Encoding")), ""
+                finally:
+                    resp.close()
+            except urllib.error.HTTPError as e:
+                try:
+                    msg = e.read().decode("utf-8", "replace")[:200]
+                except Exception:
+                    msg = str(e)
+                return e.code, b"", msg
+        u = urllib.parse.urlsplit(url)
+        path = (u.path or "/") + ("?" + u.query if u.query else "")
+        for fresh in (False, True):
+            c, key = self._conn(u)
+            try:
+                c.request("POST" if body is not None else "GET", path, body=body, headers=hdr)
+                resp = c.getresponse()
+                raw = resp.read()
+            except (http.client.RemoteDisconnected, http.client.BadStatusLine, BrokenPipeError,
+                    ConnectionResetError) as e:
+                self._drop(key)
+                if fresh:
+                    raise ConnectionError(str(e) or type(e).__name__)
+                continue                        # idle connection closed by the server: once more
+            except Exception:
+                self._drop(key)
+                raise
+            if resp.getheader("Connection", "").lower() == "close":
+                self._drop(key)
+            raw = _unzip(raw, resp.getheader("Content-Encoding"))
+            if resp.status >= 400:
+                return resp.status, b"", raw.decode("utf-8", "replace")[:200]
+            return resp.status, raw, ""
 
     def request(self, url, data=None, headers=None, retries=3):
-        hdr = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+        hdr = {"User-Agent": USER_AGENT, "Accept": "application/json", "Accept-Encoding": "gzip"}
         hdr.update(headers or {})
         body = None
         if data is not None:
@@ -209,38 +277,35 @@ class Http(object):
         delay = 2.0
         what = "%s %s" % ("POST" if body is not None else "GET", url.split("?")[0])
         for attempt in range(retries + 1):
-            req = urllib.request.Request(url, data=body, headers=hdr)
             t0 = time.time()
             try:
-                resp = self.opener.open(req, timeout=self.timeout)
-                try:
-                    raw = resp.read()
-                finally:
-                    resp.close()
-                dt = time.time() - t0
-                # large or slow answers are worth a line (memory, network)
-                lvl = logging.INFO if len(raw) > 2 * 1024 * 1024 or dt > 10 else logging.DEBUG
-                log.log(lvl, "%s: %d bytes in %.1fs (%d queries), memory %s", what, len(raw), dt,
-                        len(data.get("queries") or []) if isinstance(data, dict) else 1, mem_text())
-                return json.loads(raw.decode("utf-8"))
-            except urllib.error.HTTPError as e:
-                log.warning("%s: HTTP %s (attempt %d)", what, e.code, attempt + 1)
-                if e.code in (429, 500, 502, 503, 504) and attempt < retries:
-                    time.sleep(delay)
-                    delay *= 2
-                    continue
-                try:
-                    msg = e.read().decode("utf-8", "replace")[:200]
-                except Exception:
-                    msg = str(e)
-                raise HttpError(e.code, msg)
-            except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
+                status, raw, msg = self._send(url, body, hdr)
+            except (urllib.error.URLError, socket.timeout, OSError, http.client.HTTPException) as e:
                 log.warning("%s: %s (attempt %d)", what, getattr(e, "reason", e), attempt + 1)
                 if attempt < retries:
                     time.sleep(delay)
                     delay *= 2
                     continue
                 raise HttpError(0, "Connection failed: %s" % getattr(e, "reason", e))
+            if status >= 400:
+                log.warning("%s: HTTP %s (attempt %d)", what, status, attempt + 1)
+                if status in (429, 500, 502, 503, 504) and attempt < retries:
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                raise HttpError(status, msg)
+            dt = time.time() - t0
+            # large or slow answers are worth a line (memory, network)
+            lvl = logging.INFO if len(raw) > 2 * 1024 * 1024 or dt > 10 else logging.DEBUG
+            log.log(lvl, "%s: %d bytes in %.1fs (%d queries), memory %s", what, len(raw), dt,
+                    len(data.get("queries") or []) if isinstance(data, dict) else 1, mem_text())
+            return json.loads(raw.decode("utf-8"))
+
+
+def _unzip(raw, encoding):
+    if (encoding or "").lower() == "gzip":
+        return gzip.decompress(raw)
+    return raw
 
 
 _SEV_KEYS = ("severity", "urgency", "priority")
@@ -785,7 +850,7 @@ class CveChecker(object):
         self.sev_source = cfg.get("severity_source", "cvss")   # cvss | distro (ps_data.effective_severity)
         self.lock = threading.Lock()
         self.q = queue.Queue()
-        self.pool = ThreadPoolExecutor(max_workers=8)
+        self.pool = ThreadPoolExecutor(max_workers=16)   # requests at the same time (keep-alive each)
         self.generation = 0
         # Answers per query (ecosystem, package, version) during one check of
         # many hosts: hosts mostly have the same packages, their answers are

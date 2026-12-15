@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pkgscope"))
 
 import copy  # noqa: E402
+import json  # noqa: E402
 
 import ps_config  # noqa: E402
 import ps_vulndb as V  # noqa: E402
@@ -21,6 +22,76 @@ REC = {
                   "versions": ["1.%d" % i for i in range(5000)],
                   "ecosystem_specific": {"severity": "Important", "other": "y" * 1000}}],
 }
+
+
+class HttpClient(unittest.TestCase):
+    """Keep-alive, gzip, retry on 429, a connection closed by the server."""
+    def setUp(self):
+        import gzip as gz
+        import http.server
+        import threading
+        st = self.st = {"conns": set(), "n": 0, "fail": 0}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"           # keep-alive
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                st["n"] += 1
+                st["conns"].add(self.client_address[1])
+                if st["fail"]:
+                    st["fail"] -= 1
+                    self.send_response(429)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = json.dumps({"id": self.path, "x": "y" * 5000}).encode()
+                if "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                    body = gz.compress(body)
+                    self.send_response(200)
+                    self.send_header("Content-Encoding", "gzip")
+                else:
+                    self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                if self.path.endswith("/close"):
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                self.end_headers()
+                self.wfile.write(body)
+        import socketserver
+
+        class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True               # an idle keep-alive connection does not block shutdown
+        self.srv = S(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = "http://127.0.0.1:%d" % self.srv.server_address[1]
+        self.http = V.Http({"http_timeout": 5})
+        self.http.proxied = False
+
+    def tearDown(self):
+        for c in self.http.local.__dict__.get("conns", {}).values():
+            c.close()
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def test_keepalive_gzip(self):
+        for i in range(5):
+            self.assertEqual(self.http.request(self.base + "/v/%d" % i)["id"], "/v/%d" % i)
+        self.assertEqual(len(self.st["conns"]), 1)          # one connection for all
+
+    def test_server_closes(self):
+        self.http.request(self.base + "/close")
+        self.assertEqual(self.http.request(self.base + "/next")["id"], "/next")
+        self.assertEqual(len(self.st["conns"]), 2)
+
+    def test_retry_429(self):
+        import unittest.mock as mock
+        self.st["fail"] = 1
+        with mock.patch.object(V.time, "sleep"):
+            self.assertEqual(self.http.request(self.base + "/r")["id"], "/r")
+        self.assertEqual(self.st["n"], 2)
 
 
 class UnchangedRecords(unittest.TestCase):

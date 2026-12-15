@@ -501,9 +501,12 @@ package version - a thousand packages per request) are asked again. The
 full vulnerability records are kept and used again as long as OSV reports
 the same modification time for them; only new or changed records are
 loaded (records not used for 30 days are deleted). A daily check thus
-needs a few dozen requests instead of thousands - for three hosts 19 s
+needs a few dozen requests instead of thousands - for three hosts 15 s
 instead of 3 minutes. The first check with an empty cache still loads
-every record once.
+every record once (three hosts: about 80 s): 16 requests at the same time,
+each thread over one kept-open connection, answers gzip-compressed. In
+tests OSV did not slow these requests down; an answer "too many requests"
+(429) is retried after a pause and shows in the log as "HTTP 429".
 
 ## Configuration
 
