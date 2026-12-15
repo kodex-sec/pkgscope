@@ -100,9 +100,9 @@ printf 'host\nweb01.example.com\ndb01.example.com\n' > hosts.csv
 ```
 
 **Salt and ssh together:** with the connection `salt` and a `hosts.csv`,
-every scan first runs through Salt and then through ssh for the hosts of
-`hosts.csv` that Salt does not reach - machines without a minion, and
-minions that do not answer. A machine that is both is scanned once.
+every scan runs through Salt and, at the same time, through ssh for the
+hosts of `hosts.csv` without a minion; minions that do not answer are
+tried by ssh afterwards. A machine that is both is scanned once.
 
 **This host only:**
 

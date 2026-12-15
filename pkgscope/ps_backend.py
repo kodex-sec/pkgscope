@@ -704,10 +704,10 @@ def minion_for(host, minions):
 
 
 class CombinedBackend(object):
-    """Salt and ssh together (backend 'salt' with a hosts file): first Salt
-    for its minions, then ssh for the hosts of the hosts file that Salt did
-    not scan - hosts without a minion, and minions that did not answer. A
-    machine that is both is scanned once; its row keeps the minion name."""
+    """Salt and ssh together (backend 'salt' with a hosts file): Salt for its
+    minions and, at the same time, ssh for the hosts of the hosts file
+    without a minion; after Salt, ssh for the minions that did not answer.
+    A machine that is both is scanned once; its row keeps the minion name."""
     name = "salt+ssh"
 
     def __init__(self, cfg, salt=None, ssh=None):
@@ -762,36 +762,27 @@ class CombinedBackend(object):
         run.expected_list = list(minions or []) + only_ssh
         run.expected = len(run.expected_list)
         errs, cmds = [], []
+        parts = []                              # connections running now (status line)
 
-        # 1. Salt - an error of a minion that is also in the hosts file is
-        # held back: ssh tries it next
-        held = {}
+        def part(name, on):
+            with run.lock:
+                if on:
+                    parts.append(name)
+                elif name in parts:
+                    parts.remove(name)
+                order = [p for p in ("Salt", "SSH") if p in parts]
+                run.part = " + ".join(order) or None
+
+        def count(name):
+            with run.lock:
+                run.by[name] = run.by.get(name, 0) + 1
+
+        held = {}                               # minion -> its Salt error (ssh tries it next)
         fallback = dict((m, h) for h, m in twin.items() if m)
 
-        def salt_row(row):
-            if row.get("error") and row["minion"] in fallback:
-                held[row["minion"]] = row
-                return
-            run.by["Salt"] = run.by.get("Salt", 0) + 1
-            run.add_row(row)
-        if minions != [] and not run._cancel:
-            run.part = "Salt"
-            sub = self._sub(run, salt_row)
-            sub.expected_list = minions
-            self.salt._worker(sub)
-            cmds.append(sub.cmdline)
-            if sub.state == "error" and sub.error:
-                errs.append("Salt: %s" % sub.error)
-            if sub.stderr.strip():
-                run.stderr += sub.stderr
-
-        # 2. ssh: hosts without a minion, and minions Salt did not reach
-        # (without a Salt preview the minions are only known now: no host twice)
-        answered = [m for m, r in run.snapshot().items() if not r.get("error")]
-        todo = [h for h in only_ssh if not minion_for(h, answered)] + [fallback[m] for m in held]
-        if todo and not run._cancel:
-            name_of = dict((fallback[m], m) for m in held)       # ssh host -> row name (the minion)
-
+        def ssh_part(hosts_, name_of):
+            """ssh scan of some hosts; name_of: ssh host -> minion name
+            (the ssh twin of a minion that Salt did not reach)."""
             def ssh_row(row):
                 h = row["minion"]
                 m = name_of.get(h)
@@ -802,20 +793,67 @@ class CombinedBackend(object):
                 row["notes"] = list(row.get("notes") or []) + [
                     "scanned via ssh (%s)%s" % (os.path.basename(self.path),
                                                 "; Salt did not reach the minion" if m else "")]
-                run.by["SSH"] = run.by.get("SSH", 0) + 1
+                count("SSH")
                 run.add_row(row)
-            run.part = "SSH"
-            sub = self._sub(run, ssh_row)
-            sub.scan_target = "L@" + ",".join(todo)
-            self.ssh._worker(sub)
+            part("SSH", True)
+            try:
+                sub = self._sub(run, ssh_row)
+                sub.scan_target = "L@" + ",".join(hosts_)
+                self.ssh._worker(sub)
+            finally:
+                part("SSH", False)
             cmds.append(sub.cmdline)
             if sub.state == "error" and sub.error:
                 errs.append("ssh: %s" % sub.error)
             if sub.stderr.strip():
-                run.stderr += ("\n" if run.stderr else "") + sub.stderr
+                with run.lock:
+                    run.stderr += ("\n" if run.stderr else "") + sub.stderr
+
+        # 1. at once and at the same time: ssh for the hosts without a minion
+        # (they do not depend on Salt - waiting for Salt, a new host showed up
+        # only after the last minion had answered or timed out) ...
+        early = only_ssh if minions is not None else []
+        t_ssh = None
+        if early and not run._cancel:
+            t_ssh = threading.Thread(target=ssh_part, args=(early, {}))
+            t_ssh.daemon = True
+            t_ssh.start()
+
+        # ... and Salt for the minions; an error of a minion that is also in
+        # the hosts file is held back: ssh tries it afterwards
+        def salt_row(row):
+            if row.get("error") and row["minion"] in fallback:
+                held[row["minion"]] = row
+                return
+            count("Salt")
+            run.add_row(row)
+        if minions != [] and not run._cancel:
+            part("Salt", True)
+            try:
+                sub = self._sub(run, salt_row)
+                sub.expected_list = minions
+                self.salt._worker(sub)
+            finally:
+                part("Salt", False)
+            cmds.insert(0, sub.cmdline)
+            if sub.state == "error" and sub.error:
+                errs.append("Salt: %s" % sub.error)
+            if sub.stderr.strip():
+                with run.lock:
+                    run.stderr += sub.stderr
+        if t_ssh:
+            t_ssh.join()
+
+        # 2. after Salt: ssh for the minions Salt did not reach, and (without
+        # a Salt preview, the minions known only now) the hosts without one
+        answered = [m for m, r in run.snapshot().items() if not r.get("error")]
+        late = [h for h in only_ssh if h not in early and not minion_for(h, answered)]
+        late += [fallback[m] for m in held]
+        if late and not run._cancel:
+            ssh_part(late, dict((fallback[m], m) for m in held))
         elif held:
             for row in held.values():           # cancelled before ssh
-                run.by["Salt"] = run.by.get("Salt", 0) + 1
+                count("Salt")
                 run.add_row(row)
         if ssh_note:
             errs.append(ssh_note)

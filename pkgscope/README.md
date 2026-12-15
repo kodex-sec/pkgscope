@@ -307,17 +307,20 @@ Some hosts have a Salt minion, others can only be reached by ssh. With the
 connection `salt` and a hosts file (found as above), every full scan,
 rescan (`r`) and deep search (`F6`/`F7`) runs in two steps:
 
-1. Salt, for the minions of the target.
-2. Then ssh, for the hosts of the hosts file that Salt did not scan:
-   hosts without a minion, and minions that did not answer (their ssh
-   result keeps the minion name; if ssh fails too, the error names both).
+1. At once and at the same time: Salt for the minions of the target, and
+   ssh for the hosts of the hosts file without a minion - they show up as
+   soon as they are done, without waiting for the last minion.
+2. After Salt: ssh for the minions that did not answer (their ssh result
+   keeps the minion name; if ssh fails too, the error names both).
 
 A machine that is a minion and in the hosts file is scanned once - by
 Salt, by ssh only when Salt did not reach it. Hosts and minions are the
 same machine when their names are equal (case-insensitive) or their short
 names are (`db01` / `db01.example.com`). The host table shows all hosts
 together; the notes (tab 5) of a host scanned by ssh say so, the info
-(`i`) shows the connection as `salt+ssh`.
+(`i`) shows the connection as `salt+ssh`. The status line names what runs
+now (`Salt + SSH running`, then `Salt running` ...) and at the end how many
+hosts each scanned (`Salt 12 + SSH 3 done`).
 
 Globs and `L@` lists select the hosts of both; a grain target
 (`G@os_family:Debian`) only selects minions, the hosts without a minion
