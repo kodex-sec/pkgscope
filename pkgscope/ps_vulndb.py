@@ -904,6 +904,15 @@ def row_fingerprint(row, component, cfg):
     return hashlib.sha1(json.dumps(data, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
+def _shutdown(executor):
+    """Shut an executor down without waiting; queued work is dropped
+    (cancel_futures: Python 3.9+)."""
+    try:
+        executor.shutdown(wait=False, cancel_futures=True)
+    except TypeError:
+        executor.shutdown(wait=False)
+
+
 MAX_PROCESSES = 64
 
 
@@ -953,6 +962,7 @@ class CveChecker(object):
         self.memo_hits = 0
         self.check_id = 0           # +1 when a check is finished (worker processes clear their memo)
         self.reused = 0             # hosts of this check whose unchanged result was taken over
+        self.closing = False        # close(): quitting, nothing new is started
         if child:
             return
         # Full scans are checked in worker processes, one host each, on all
@@ -996,13 +1006,41 @@ class CveChecker(object):
             if len(self.memo) > self.MEMO_LIMIT:
                 self.memo.popitem(last=False)
 
+    def close(self):
+        """Stop at once (quit): queued hosts are dropped, the worker processes
+        ended, waiting requests cancelled. -> True if a check was running
+        (requests may still hang in threads: the caller should not wait)."""
+        busy = self.busy()
+        self.closing = True
+        with self.lock:
+            self.generation += 1            # results of running checks are dropped
+        try:
+            while True:
+                self.q.get_nowait()
+        except queue.Empty:
+            pass
+        procs = getattr(self, "procs", None)
+        if procs is not None:
+            for p in list((getattr(procs, "_processes", None) or {}).values()):
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+            _shutdown(procs)
+        _shutdown(self.pool)
+        return busy
+
     def _check(self, row, comp):
         """check_row in a worker process (full scan, several cores), else here."""
+        if self.closing:
+            return [], [], [], 1
         if comp == "*" and self.nproc > 1:
             try:
                 return self._process_pool().submit(
                     _proc_check, self.check_id, self.cache.epoch, row, comp).result()
             except Exception as e:      # a process died (memory?): this host in threads
+                if self.closing:
+                    return [], [], [], 1
                 log.warning("CVE check %s: worker process failed (%s: %s) - checked in this process",
                             row["minion"], type(e).__name__, e)
                 with self.procs_lock:

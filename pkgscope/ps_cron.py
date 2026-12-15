@@ -15,6 +15,7 @@ Exit code: 0 done (also with unreachable hosts - the output names them),
 1 the scan or saving failed, 3 another cron scan is still running.
 """
 import fcntl
+import logging
 import os
 import re
 import sys
@@ -67,6 +68,19 @@ def run(pk, cfg, target, csv_dir=None, cve=True):
         v.checker.load(d.get("cve") or {})
 
     say("full scan of '%s' started (%s)" % (target, v.backend_label()))
+    try:
+        return _scan(v, target, csv_dir)
+    except KeyboardInterrupt:
+        # Ctrl-C: stop scan and CVE check at once, do not wait for open requests
+        say("stopped (Ctrl-C) - nothing saved")
+        if v.run:
+            v.run.cancel()
+        v.checker.close()
+        logging.shutdown()
+        os._exit(130)
+
+
+def _scan(v, target, csv_dir):
     v.start_search("*")
     run_ = v.run
     last = 0

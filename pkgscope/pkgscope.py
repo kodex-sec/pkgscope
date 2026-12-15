@@ -21,6 +21,7 @@ import curses
 import fnmatch
 import functools
 import locale
+import logging
 import os
 import re
 import shlex
@@ -3700,18 +3701,39 @@ def main():
 
     ps_log.setup(cfg, VERSION)
 
+    apps = []
+
     def run(scr):
-        App(scr, cfg, args).loop()
+        apps.append(App(scr, cfg, args))
+        apps[0].loop()
+
+    def stop_checks():
+        """End the CVE check at once: its worker processes, queued hosts.
+        -> True if it was running - then Python would wait at exit for the
+        requests still open (up to http_timeout each), half a minute."""
+        try:
+            return bool(apps) and apps[0].checker.close()
+        except Exception:
+            return False
 
     try:
         curses.wrapper(run)
     except KeyboardInterrupt:
         ps_log.log.info("---- ended by Ctrl-C, memory %s", ps_log.mem_text())
+        if stop_checks():
+            logging.shutdown()
+            os._exit(130)
         raise
     except BaseException:
         ps_log.log.exception("---- crashed, memory %s", ps_log.mem_text())
+        stop_checks()
         raise
-    ps_log.log.info("---- ended, memory %s", ps_log.mem_text())
+    busy = stop_checks()
+    ps_log.log.info("---- ended%s, memory %s", " (CVE check stopped)" if busy else "", ps_log.mem_text())
+    if busy:
+        # the check's results are not saved anyway; do not wait for open requests
+        logging.shutdown()
+        os._exit(0)
     return 0
 
 
