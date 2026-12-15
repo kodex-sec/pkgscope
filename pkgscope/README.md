@@ -501,10 +501,14 @@ package version - a thousand packages per request) are asked again. The
 full vulnerability records are kept and used again as long as OSV reports
 the same modification time for them; only new or changed records are
 loaded (records not used for 30 days are deleted). A daily check thus
-needs a few dozen requests instead of thousands - for three hosts 15 s
+needs a few dozen requests instead of thousands - for three hosts 6 s
 instead of 3 minutes. The first check with an empty cache still loads
-every record once (three hosts: about 80 s): 16 requests at the same time,
-each thread over one kept-open connection, answers gzip-compressed. In
+every record once (three hosts: about 30 s). The check waits on the
+network, not on the CPU, so it works on several things at once: 4 hosts at
+the same time (`cve_parallel_hosts`), the records of a host spread over 16
+requests at the same time (a kernel package alone needs a few hundred), a
+record that several hosts need is loaded once, each thread keeps its
+connection open, answers come gzip-compressed. In
 tests OSV did not slow these requests down; an answer "too many requests"
 (429) is retried after a pause and shows in the log as "HTTP 429".
 
@@ -529,6 +533,7 @@ Loaded in this order: `/etc/pkgscope.json`,
 | `file_search`, `deep_search`, `search_paths`, `search_paths_extra` | file search on the hosts (settings page `S`): on/off, whole file system, searched directories (`~/x` = x in every home directory), own paths. Passed to the script as `--no-files` / `--deep` / `--paths a:b:c` |
 | `results_dir` | where scan results are kept (default: `results/` in the program directory) |
 | `cache_dir` | CVE answer cache (empty = `cache/` in the program directory, fallback `~/.cache/pkgscope`) |
+| `cve_parallel_hosts` | CVE check: hosts checked at the same time (default 4, 1-16) |
 | `auto_cve`, `http_timeout` | CVE check automatically after a scan (default `true`), timeout per CVE query in seconds (default 30) |
 | `proxy` | e.g. `http://proxy.example.local:3128` (otherwise `HTTPS_PROXY`) |
 | `nvd_api_key` | [NVD API key](https://nvd.nist.gov/developers/request-an-api-key); without a key max. 5 requests per 30 s |

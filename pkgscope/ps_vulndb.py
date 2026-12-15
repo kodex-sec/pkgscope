@@ -482,6 +482,8 @@ class OSV(object):
         self.cache = cache
         self.bad_ecos = set()
         self.good_ecos = set()
+        self.inflight = {}                      # vuln ID -> Event while one thread loads it
+        self.inflight_lock = threading.Lock()
 
     def vuln(self, vid, modified=None):
         """Full record of one vuln (cache or GET /v1/vulns/<id>), None if gone.
@@ -497,6 +499,27 @@ class OSV(object):
             if v is not None and _same_time(v.get("modified"), modified):
                 self.cache.touch("osvv", vid)
                 return v
+        # several hosts are checked at the same time and share most records:
+        # one thread loads a record, the others wait for it
+        with self.inflight_lock:
+            ev = self.inflight.get(vid)
+            mine = ev is None
+            if mine:
+                ev = self.inflight[vid] = threading.Event()
+        if not mine:
+            ev.wait(120)
+            v = self.cache.get("osvv", vid)
+            if v is not None:
+                return v
+        try:
+            return self._load(vid)
+        finally:
+            if mine:
+                with self.inflight_lock:
+                    self.inflight.pop(vid, None)
+                ev.set()
+
+    def _load(self, vid):
         try:
             v = self.http.request(self.url + "/vulns/" + urllib.parse.quote(vid, safe=""))
         except HttpError as e:
@@ -575,6 +598,27 @@ class OSV(object):
         # at the same time instead of one after the other
         with ThreadPoolExecutor(max_workers=min(4, len(chunks) or 1)) as pool:
             list(pool.map(batch, chunks))
+
+    def load_records(self, keys, pool):
+        """Load the records of many queries (answered by prefetch) at once,
+        spread over the pool. Per query they were loaded one after the other:
+        a kernel package needs a few hundred, so one thread worked on it for
+        a minute while the others were long done. Cached records cost nothing;
+        a failed one is tried again (and reported) by query()."""
+        need, seen = [], set()
+        for eco, name, ver in keys:
+            for i in self.cache.get("osvq", "%s|%s|%s" % (eco, name, ver)) or []:
+                vid, mod = (i[0], i[1]) if isinstance(i, list) else (i, None)
+                if vid not in seen:
+                    seen.add(vid)
+                    need.append((vid, mod))
+
+        def one(x):
+            try:
+                self.vuln(*x)
+            except HttpError:
+                pass
+        list(pool.map(one, need))
 
     def query(self, eco, name, version):
         """Returns all vulns (full records) that affect this version."""
@@ -859,9 +903,13 @@ class CveChecker(object):
         self.memo = collections.OrderedDict()
         self.memo_lock = threading.Lock()
         self.memo_hits = 0
-        t = threading.Thread(target=self._worker)
-        t.daemon = True
-        t.start()
+        # hosts checked at the same time: the check waits on the network
+        # (queries, records), one host after the other left most of it idle
+        self.active = 0
+        for _ in range(max(1, min(16, int(cfg.get("cve_parallel_hosts", 4))))):
+            t = threading.Thread(target=self._worker)
+            t.daemon = True
+            t.start()
 
     # --- Control -------------------------------------------------------------
     def reset(self):
@@ -944,6 +992,7 @@ class CveChecker(object):
                 cur = self.results.get(row["minion"])
                 if cur:
                     cur["state"] = "running"
+                self.active += 1
             t0 = time.time()
             try:
                 with activity("CVE check %s" % row["minion"]):
@@ -960,7 +1009,9 @@ class CveChecker(object):
                 if gen == self.generation:
                     _apply_severity({row["minion"]: res}, self.sev_source)
                     self.results[row["minion"]] = res
-            if self.q.empty():
+                self.active -= 1
+                last = self.active == 0 and self.q.empty()
+            if last:
                 self._memo_clear()      # check finished: the next one reads the cache again
 
     # --- Matching ---------------------------------------------------------------
@@ -1094,6 +1145,8 @@ class CveChecker(object):
         if len(osv_keys) > 1:
             with activity("%s: OSV batch of %d queries" % (row["minion"], len(osv_keys))):
                 self.osv.prefetch(osv_keys)
+            with activity("%s: OSV records" % row["minion"]):
+                self.osv.load_records(osv_keys, self.pool)
 
         merged = {}
         failed = 0
