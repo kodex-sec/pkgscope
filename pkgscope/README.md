@@ -496,6 +496,15 @@ paths are not transmitted. Responses are cached for 24 h in
 `cache_dir`; if the program directory is not writable:
 `~/.cache/pkgscope/vuln/`).
 
+A new scan (`R`, `r`, `--cron`) checks only the hosts whose packages
+changed: a host with the same packages as at its last check (the same
+fingerprint of OS, packages in it and in its containers, and the matching
+settings), checked less than 24 h ago, keeps its CVE result as it is - the
+progress line counts them ("unchanged, taken over"). After 24 h it is
+checked again (new CVEs); `c` checks every host again anyway. 60 hosts
+without changes: 1.7 s instead of 4.5 s (mostly saving the result) - on
+a slower machine the difference is larger.
+
 After the 24 h only the batch queries (which vulnerabilities affect which
 package version - a thousand packages per request) are asked again. The
 full vulnerability records are kept and used again as long as OSV reports

@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import copy  # noqa: E402
 import json  # noqa: E402
+from unittest import mock  # noqa: E402
 
 import ps_config  # noqa: E402
 import ps_vulndb as V  # noqa: E402
@@ -22,6 +23,49 @@ REC = {
                   "versions": ["1.%d" % i for i in range(5000)],
                   "ecosystem_specific": {"severity": "Important", "other": "y" * 1000}}],
 }
+
+
+class UnchangedHosts(unittest.TestCase):
+    ROW = {"minion": "h1", "os_id": "debian", "os_version_id": "12", "containers": [],
+           "findings": [{"category": "package", "location": "host",
+                         "pkg": {"mgr": "dpkg", "name": "bash", "evr": "5.2-1", "source": "bash"}}]}
+
+    def setUp(self):
+        tmp = tempfile.mkdtemp()
+        cfg = ps_config.load()
+        cfg.update({"cache_dir": tmp, "log_dir": tmp, "cve_processes": 1, "use_nvd": False})
+        self.c = V.CveChecker(cfg)
+        self.prev = {"state": "done", "matches": [{"cve": "CVE-2026-1", "severity": "HIGH"}], "notes": [],
+                     "ecos": ["Debian:12"], "checked": V.time.time(),
+                     "fp": V.row_fingerprint(self.ROW, "*", cfg)}
+
+    def test_fingerprint(self):
+        cfg = self.c.cfg
+        fp = V.row_fingerprint(self.ROW, "*", cfg)
+        same = copy.deepcopy(self.ROW)
+        same["findings"].append({"category": "file", "location": "/usr/bin/bash"})     # not a package
+        self.assertEqual(V.row_fingerprint(same, "*", cfg), fp)
+        newer = copy.deepcopy(self.ROW)
+        newer["findings"][0]["pkg"]["evr"] = "5.2-2"
+        self.assertNotEqual(V.row_fingerprint(newer, "*", cfg), fp)
+        self.assertNotEqual(V.row_fingerprint(dict(self.ROW, os_version_id="13"), "*", cfg), fp)
+
+    def test_taken_over(self):
+        self.c.submit(self.ROW, "*", prev=self.prev)
+        self.assertEqual(self.c.get("h1")["matches"], self.prev["matches"])          # at once, no check
+        self.assertEqual(self.c.reused, 1)
+        self.assertTrue(self.c.q.empty())
+
+    def test_checked_again(self):
+        for prev in (dict(self.prev, fp="other"),                                   # packages changed
+                     dict(self.prev, checked=V.time.time() - 25 * 3600),             # older than the cache time
+                     dict(self.prev, state="incomplete"),                            # queries had failed
+                     dict(self.prev, fp=None)):                                      # saved by an older version
+            self.c.reset()
+            with mock.patch.object(self.c.q, "put") as put:
+                self.c.submit(self.ROW, "*", prev=prev)
+            self.assertEqual(put.call_count, 1, prev)
+            self.assertEqual(self.c.reused, 0)
 
 
 class WorkerProcesses(unittest.TestCase):

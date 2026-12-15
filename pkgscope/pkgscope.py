@@ -806,7 +806,8 @@ class App(object):
             if not row.get("error") and comp == "*":
                 self.drop_deep(row["minion"], run.started)     # new full scan of the host
             if not row.get("error") and self.cfg.get("auto_cve", True):
-                self.checker.submit(row, comp)
+                # unchanged packages: the last CVE result is taken over
+                self.checker.submit(row, comp, prev=prev_cve.get(row["minion"]))
         run.on_row = on_row
         self.backend.start(run)
         self.run = run
@@ -871,7 +872,7 @@ class App(object):
             else:
                 self.drop_deep(m, run.started)                  # new scan of the host
                 if self.cfg.get("auto_cve", True):
-                    self.checker.submit(row, comp)
+                    self.checker.submit(row, comp, prev=old_cve)
         run.on_row = on_row
         self.backend.start(run)
         self.run = run
@@ -1425,7 +1426,8 @@ class App(object):
                 parts.append(now)
         done, total = self.checker.progress()
         if total and done < total:
-            parts.append("CVE check %d/%d ..." % (done, total))
+            parts.append("CVE check %d/%d%s ..." % (done, total, (" (%d unchanged, taken over)" % self.checker.reused)
+                                                   if self.checker.reused else ""))
         deep = self.deep_progress()
         if deep:
             parts.append(deep)

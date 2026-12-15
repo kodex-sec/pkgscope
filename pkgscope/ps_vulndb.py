@@ -884,6 +884,26 @@ def _apply_severity(results, source):
     ps_data.apply_severity(results, source)
 
 
+def row_fingerprint(row, component, cfg):
+    """What the CVE result of a host depends on: its OS, every package
+    (host and containers, with the container OS), the versions found, the
+    component and the settings of the matching. Same fingerprint, same
+    packages - the result of the last check still holds (within the cache
+    time, after which OSV is asked again for new CVEs)."""
+    pk = []
+    for f in row.get("findings") or []:
+        p = f.get("pkg")
+        if p:
+            pk.append("|".join(str(p.get(k) or "") for k in ("mgr", "name", "evr", "source", "os_id",
+                                                             "os_version_id")) + "|" + (f.get("location") or ""))
+    pk.sort()
+    data = [component, row.get("os_id"), row.get("os_version_id"), row.get("os_like"), pk,
+            sorted(json.dumps(v, sort_keys=True) for v in row.get("versions") or []),
+            cfg.get("ecosystems"), bool(cfg.get("include_related_packages")),
+            cfg.get("use_osv", True), cfg.get("use_nvd", True), cfg.get("cpe")]
+    return hashlib.sha1(json.dumps(data, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
 MAX_PROCESSES = 64
 
 
@@ -932,6 +952,7 @@ class CveChecker(object):
         self.memo_lock = threading.Lock()
         self.memo_hits = 0
         self.check_id = 0           # +1 when a check is finished (worker processes clear their memo)
+        self.reused = 0             # hosts of this check whose unchanged result was taken over
         if child:
             return
         # Full scans are checked in worker processes, one host each, on all
@@ -956,6 +977,7 @@ class CveChecker(object):
         with self.lock:
             self.generation += 1
             self.results = {}
+            self.reused = 0
         self._memo_clear()
 
     MEMO_LIMIT = 50000          # queries kept (one host has up to a few thousand)
@@ -1010,7 +1032,21 @@ class CveChecker(object):
             self.memo.clear()
             self.memo_hits = 0
 
-    def submit(self, row, component):
+    def submit(self, row, component, prev=None):
+        """Check a host. prev: its last CVE result - taken over as it is when
+        the host's packages are the same (fingerprint) and it is younger
+        than the cache time: a new scan of unchanged hosts needs no check."""
+        fp = row_fingerprint(row, component, self.cfg)
+        if prev and prev.get("state") == "done" and prev.get("fp") == fp and \
+                time.time() - (prev.get("checked") or 0) < self.cache.ttl:
+            with self.lock:
+                res = dict(prev)
+                _apply_severity({row["minion"]: res}, self.sev_source)
+                self.results[row["minion"]] = res
+                self.reused += 1
+            log.info("CVE check %s: packages unchanged - result from %s taken over", row["minion"],
+                     time.strftime("%Y-%m-%d %H:%M", time.localtime(prev.get("checked") or 0)))
+            return
         with self.lock:
             self.results[row["minion"]] = {"state": "queued", "matches": [], "notes": [], "ecos": []}
             gen = self.generation
@@ -1068,7 +1104,7 @@ class CveChecker(object):
                 log.info("CVE check %s: %d matches%s in %.0fs, memory %s", row["minion"], len(matches),
                          (", %d queries failed" % failed) if failed else "", time.time() - t0, mem_text())
                 res = {"state": "incomplete" if failed else "done", "matches": matches, "notes": notes,
-                       "ecos": ecos, "checked": time.time()}
+                       "ecos": ecos, "checked": time.time(), "fp": row_fingerprint(row, comp, self.cfg)}
             except Exception as e:  # pragma: no cover - protects the UI thread
                 log.exception("CVE check %s failed", row["minion"])
                 res = {"state": "error", "matches": [], "notes": ["CVE check failed: %s" % e], "ecos": [],
