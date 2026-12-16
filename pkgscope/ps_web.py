@@ -269,6 +269,32 @@ class Web(object):
             return None
         return {"title": v.popup["title"], "lines": [web_text(x) for x in v.popup["lines"]]}
 
+    def kev(self):
+        """The exploited CVEs (CISA KEV) of all hosts of the result - the
+        console's K: one line per CVE with the date it was added, severity,
+        hosts and packages. -> popup {title, lines}."""
+        import ps_vulndb
+        v = self.v
+        results = dict((m, v.checker.get(m)) for m in v.rows())
+        items = [c for c in ps_data.cve_catalog(results) if ps_vulndb.is_kev(c)]
+        st = ps_vulndb.KEV_STATE
+        if not st.get("count"):
+            return {"title": "Exploited CVEs", "lines": [
+                "The CISA KEV catalog is not loaded%s." % ((" (%s)" % st["error"]) if st.get("error") else " yet")]}
+        L = ["%d CVEs of this result are in the CISA KEV catalog of %s: exploited in the wild - patch these first."
+             % (len(items), st.get("released")),
+             "CVE field 'kev': their hosts and only these CVEs.", ""]
+        if items:
+            L.append("%-16s %-10s %-8s %4s  %-30s %s" % ("CVE", "KEV SINCE", "SEVERITY", "CVSS", "HOSTS", "PACKAGES"))
+            for c in items:
+                k = ps_vulndb.kev_info(c["cve"])
+                L.append("%-16s %-10s %-8s %4s  %-30s %s" % (
+                    c["cve"], k["added"], c["severity"], "" if c["score"] is None else "%.1f" % c["score"],
+                    ", ".join(sorted(c["hosts"])), ", ".join(c["packages"][:6])))
+                L.append("    %s%s" % (k["name"] or c["summary"][:120],
+                                       " - used in ransomware campaigns" if (k["ransomware"] or "").lower() == "known" else ""))
+        return {"title": "Exploited CVEs (CISA KEV)", "lines": L}
+
     def export(self, kind):
         fd, path = tempfile.mkstemp(prefix="pkgscope-", suffix=".csv")
         os.close(fd)
@@ -345,6 +371,8 @@ def handler_for(web, token, version, secure=False):
                         body = web.state()
                     elif u.path == "/api/detail":
                         body = web.detail((q.get("host") or [""])[0])
+                    elif u.path == "/api/kev":
+                        body = {"popup": web.kev()}
                     elif u.path == "/api/click":
                         idx = (q.get("line") or [""])[0]
                         pop = web.click((q.get("host") or [""])[0], int(idx) if idx.isdigit() else -1)

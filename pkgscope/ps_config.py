@@ -25,6 +25,8 @@ DEFAULTS = {
     "ssh_cmd": ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"],
     "ssh_parallel": 10,                     # hosts checked at the same time
     "cve_parallel_hosts": 4,                # CVE check: hosts checked at the same time (1-16)
+    "use_kev": True,                        # mark CVEs of the CISA KEV catalog (exploited in the wild)
+    "kev_url": "",                          # empty = https://www.cisa.gov/.../known_exploited_vulnerabilities.json
     "cve_processes_per_core": 2,            # CVE check of full scans: worker processes per core (max. 64 in all)
     "cve_processes": 0,                     # instead a fixed number of worker processes (1 = none); 0 = per core
     "salt_with_ssh": True,                  # backend salt + hosts file: ssh for the hosts Salt does not reach

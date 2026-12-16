@@ -124,9 +124,16 @@ Search
                   (packages: v hides the unaffected ones). With a Pkg search
                   only its CVEs count. Patterns: CVE-2026-*, CVE-2026-1185?.
                   Several terms separated by comma: one of them is enough.
+                  kev: only the CVEs that are exploited in the wild (CISA
+                  KEV catalog) - marked KEV in the table and the CVE tab,
+                  shown at any severity.
                   * or empty = everything. All three fields start with *;
                   the first character typed replaces it, a field left
                   empty shows * again.
+  K               exploited CVEs: the CVE list (F4) with only the CVEs of
+                  the CISA KEV catalog - exploited in the wild, patch
+                  these first - with the date they were added, the hosts
+                  and packages; Ctrl-A, Enter: their hosts as CVE filter
   F4              CVE list: all CVEs of the result (any severity) with
                   severity, CVSS, hosts, package and summary - type to filter,
                   Space: select (several), Ctrl-N: clear the selection,
@@ -544,7 +551,7 @@ class App(object):
         contains f (lower case)."""
         res = self.checker.get(r["minion"]) or {}
         view = self.view()
-        key = (f, view, id(res), id(r))
+        key = (f, view, id(res), id(r), ps_vulndb.KEV_STATE["version"])
         cache = self.__dict__.setdefault("_hit_cache", {})
         hit = cache.get(r["minion"])
         if hit and hit[0] == key and hit[1] is res:
@@ -568,7 +575,10 @@ class App(object):
         the rule of all search fields (ps_data.search_matcher): 2026-9079 or
         9079 (a word starts with it), CVE-2026-*, *-1185 (pattern).
         Several terms separated by comma or space: one of them is enough
-        (the CVE list F4 writes 'cve-2026-9079, cve-2026-10536')."""
+        (the CVE list F4 writes 'cve-2026-9079, cve-2026-10536').
+        'kev': the CVEs that are exploited in the wild (CISA KEV)."""
+        if App._cve_wants_kev(f) and ps_vulndb.is_kev(m):
+            return True
         oks = App._cve_matchers(f)
         ids = [i.lower() for i in [m.get("cve", "")] + list(m.get("advisories") or [])]
         return any(ok(i) for ok in oks for i in ids)
@@ -579,7 +589,12 @@ class App(object):
         """Match functions of the terms of a CVE filter - made once per
         filter text, not for every CVE of every host (with many hosts that
         was most of the time of a screen)."""
-        return tuple(ps_data.search_matcher(t) for t in re.split(r"[,\s]+", f) if t)
+        return tuple(ps_data.search_matcher(t) for t in re.split(r"[,\s]+", f) if t and t != "kev")
+
+    @staticmethod
+    @functools.lru_cache(maxsize=64)
+    def _cve_wants_kev(f):
+        return "kev" in re.split(r"[,\s]+", f)
 
     def cve_of(self, minion):
         """-> (state, matches, count per severity): within the severity
@@ -591,7 +606,7 @@ class App(object):
         # cached until the CVE result, the row or a filter changes (the
         # table, status line and tabs ask for it many times per screen)
         row = self.rows().get(minion) if self.view() else None
-        key = (self.minsev, self.cve_filter(), self.view(), id(row))
+        key = (self.minsev, self.cve_filter(), self.view(), id(row), ps_vulndb.KEV_STATE["version"])
         hit = self._cve_cache.get(minion)
         if hit and hit[0] is r and hit[1] == key and hit[2] is row:
             return hit[3]
@@ -599,8 +614,10 @@ class App(object):
         if f:
             ms = [m for m in r.get("matches", []) if self.cve_hit(m, f)]
         else:
+            # an exploited CVE (CISA KEV) is shown at any severity
             minrank = SEV_RANK[MIN_SEV[self.minsev][1]]
-            ms = [m for m in r.get("matches", []) if SEV_RANK.get(m.get("severity"), 0) >= minrank]
+            ms = [m for m in r.get("matches", [])
+                  if SEV_RANK.get(m.get("severity"), 0) >= minrank or ps_vulndb.is_kev(m)]
         if self.view():
             row = self.rows().get(minion)
             if row:
@@ -1120,7 +1137,7 @@ class App(object):
                 w = csv.writer(fh, delimiter=";")
                 w.writerow(["host", "os", "status", "scope", "package", "installed", "cve",
                             "severity", "cvss", "fixed_in", "advisories", "source",
-                            "ecosystem", "summary", "distro_severity"])
+                            "ecosystem", "summary", "distro_severity", "kev_added"])
                 for r in rows:
                     st, ms, _ = self.cve_of(r["minion"])
                     if not ms:
@@ -1133,7 +1150,8 @@ class App(object):
                                     m.get("severity", ""), m.get("score") if m.get("score") is not None else "",
                                     ", ".join(m.get("fixed", [])), ", ".join(m.get("advisories", [])),
                                     m.get("source", ""), ", ".join(m.get("ecos", [])), m.get("summary", ""),
-                                    m.get("severity_distro") or ""])
+                                    m.get("severity_distro") or "",
+                                    (ps_vulndb.kev_info(m["cve"]) or {}).get("added", "")])
             self.message("Export written: %s (%d hosts)" % (ps_config.short_path(os.path.abspath(path)), len(rows)))
         except (OSError, IOError) as e:
             self.message("Export failed: %s" % e, True)
@@ -1174,6 +1192,22 @@ class App(object):
         self.popup = {"title": title, "lines": lines, "top": 0, "hit": None}
         self.psearch = ""
 
+    @staticmethod
+    def kev_text(m):
+        """CVE details: is it exploited in the wild (CISA KEV)?"""
+        k = ps_vulndb.kev_info(m.get("cve"))
+        st = ps_vulndb.KEV_STATE
+        if k:
+            out = "YES - in the CISA KEV catalog of exploited vulnerabilities since %s" % k["added"]
+            if (k["ransomware"] or "").lower() == "known":
+                out += ", used in ransomware campaigns"
+            if k["action"]:
+                out += ". Required action (US agencies, by %s): %s" % (k["due"], k["action"])
+            return out
+        if st.get("count"):
+            return "not known (not in the CISA KEV catalog of %s)" % st.get("released")
+        return "unknown - the CISA KEV catalog is not loaded%s" % ((" (%s)" % st["error"]) if st.get("error") else "")
+
     def cve_popup(self, m):
         vis = self.visible()
         sc = "" if m.get("score") is None else "CVSS %.1f" % m["score"]
@@ -1186,6 +1220,7 @@ class App(object):
             "Distribution:  %s" % (SEV_LABEL.get(m.get("severity_distro"), m.get("severity_distro"))
                                    if m.get("severity_distro") else "no rating of its own")
             + "   (the rating of the distribution's security team for this package)",
+            "Exploited:     %s" % self.kev_text(m),
             "Scope:         %s" % m.get("scope", ""),
         ] + ([
             "Image:         %s" % self.image_of(vis[min(self.sel, len(vis) - 1)]["minion"], m.get("scope", ""))
@@ -1217,6 +1252,11 @@ class App(object):
              "Config:         %s" % (", ".join(ps_config.short_path(f) for f in cfg.get("_loaded_from") or [])
                                   or "defaults only"),
              "Results:        %s" % ps_config.short_path(ps_backend.results_dirs(cfg)[0]),
+             "Exploited CVEs: %s" % ((
+                 "CISA KEV catalog %s of %s, %d CVEs (from %s)" % (
+                     ps_vulndb.KEV_STATE["catalog"], ps_vulndb.KEV_STATE["released"], ps_vulndb.KEV_STATE["count"],
+                     ps_vulndb.KEV_STATE["source"])) if ps_vulndb.KEV_STATE["count"] else
+                 (ps_vulndb.KEV_STATE["error"] or "CISA KEV catalog loading ...")),
              "CVE check:      %d worker processes for full scans (%s, %d cores)" % (
                  self.checker.nproc, ("fixed: cve_processes" if int(cfg.get("cve_processes") or 0) > 0 else
                                       "%s per core" % cfg.get("cve_processes_per_core", 2)), os.cpu_count() or 1),
@@ -1549,6 +1589,9 @@ class App(object):
             return "none", self.A["ok"]
         top = max(ms, key=lambda m: SEV_RANK.get(m["severity"], 0))["severity"]
         detail = " ".join("%s%d" % (k[0], cnt[k]) for k in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN") if cnt.get(k))
+        kev = sum(1 for m in ms if ps_vulndb.is_kev(m))
+        if kev:
+            detail = "KEV%d %s" % (kev, detail)      # exploited in the wild: first, never cut off
         if st == "incomplete":
             detail += " +?"                          # more may be missing
         return "%3d  %s" % (len(ms), detail), self.A.get(top, 0)
@@ -1756,7 +1799,7 @@ class App(object):
     # the second does something (scans, CVE queries, files), by effort.
     # (label, drop order when the terminal is too narrow; 0 = always)
     KEY_BAR = [
-        [("p:Pkg", 0), ("t/F3:Target", 0), ("f/F4:CVE filter", 0), ("*:Reset", 1), ("d:Distro", 2),
+        [("p:Pkg", 0), ("t/F3:Target", 0), ("f/F4:CVE filter", 0), ("K:Exploited", 1), ("*:Reset", 1), ("d:Distro", 2),
          ("s:Severity", 0), ("v:Vulnerable", 1), ("o:Sort", 3)],
         [("r:Rescan host", 0), ("R/F5:Full scan", 0), ("F6/F7:Deep search", 0), ("c:CVE check", 0),
          ("e/E:Export", 1), ("S:Settings", 2), ("?:Help", 0), ("q:Quit", 0)],
@@ -1792,7 +1835,8 @@ class App(object):
         if not r or self.cve_filter():
             return 0
         minrank = SEV_RANK[MIN_SEV[self.minsev][1]]
-        ms = [m for m in r.get("matches", []) if SEV_RANK.get(m.get("severity"), 0) < minrank]
+        ms = [m for m in r.get("matches", [])
+              if SEV_RANK.get(m.get("severity"), 0) < minrank and not ps_vulndb.is_kev(m)]
         if self.view():
             row = self.rows().get(minion)
             ms = [m for m in ms if row and self.view_cve_ok(row, m)]
@@ -1808,6 +1852,13 @@ class App(object):
         sev = -SEV_RANK.get(g["severity"], 0)
         name = (g["pkg"].lower(), ps_vulndb._vt(g["installed"]))
         s = CVE_SORTS[self.cve_sort]
+        if s == "Package":
+            return (name, score)
+        kev = 0 if any(ps_vulndb.is_kev(m) for m in g["cves"]) else 1      # exploited first
+        return (kev,) + self._cve_group_order(s, g, score, sev, name)
+
+    @staticmethod
+    def _cve_group_order(s, g, score, sev, name):
         if s == "Package":
             return (name, score)
         if s == "CVEs":
@@ -1842,20 +1893,23 @@ class App(object):
                 g["installed"] += "  (running)" if g["running"] else "  (not running)"
         w_ins = width([g["installed"] for g in glist], 9, 44)
         w_upd = width([g["update"] for g in glist], 9, 34)
+        # KEV: how many of the CVEs are exploited in the wild (CISA KEV)
         if show_img:
-            fmt = "%%s %%-8s %%5s %%5s  %%-%ds  %%-%ds  %%-%ds  %%-%ds  %%s" % (w_pkg, w_img, w_ins, w_upd)
-            head = (" ", "SEVERITY", "CVSS", "CVEs", "PACKAGE", "IMAGE", "INSTALLED", "UPDATE TO (fixes all)", "CVE IDS")
+            fmt = "%%s %%-8s %%5s %%5s %%3s  %%-%ds  %%-%ds  %%-%ds  %%-%ds  %%s" % (w_pkg, w_img, w_ins, w_upd)
+            head = (" ", "SEVERITY", "CVSS", "CVEs", "KEV", "PACKAGE", "IMAGE", "INSTALLED", "UPDATE TO (fixes all)",
+                    "CVE IDS")
         else:
-            fmt = "%%s %%-8s %%5s %%5s  %%-%ds  %%-%ds  %%-%ds  %%s" % (w_pkg, w_ins, w_upd)
-            head = (" ", "SEVERITY", "CVSS", "CVEs", "PACKAGE", "INSTALLED", "UPDATE TO (fixes all)", "CVE IDS")
+            fmt = "%%s %%-8s %%5s %%5s %%3s  %%-%ds  %%-%ds  %%-%ds  %%s" % (w_pkg, w_ins, w_upd)
+            head = (" ", "SEVERITY", "CVSS", "CVEs", "KEV", "PACKAGE", "INSTALLED", "UPDATE TO (fixes all)", "CVE IDS")
         exp_c, col_c = ("-", "+") if self.ascii else ("▾", "▸")
         out = [(fmt % head, A["head"], None)]
         for g in glist:
             expanded = g["_group"] in self.expanded
             sc = "" if g["score"] is None else "%.1f" % g["score"]
             ids = ", ".join(m["cve"] for m in g["cves"])
+            kev = sum(1 for m in g["cves"] if ps_vulndb.is_kev(m))
             vals = [exp_c if expanded else col_c, SEV_LABEL.get(g["severity"], "?"), sc, len(g["cves"]),
-                    g["pkg"][:w_pkg]]
+                    kev or "", g["pkg"][:w_pkg]]
             if show_img:
                 img = g["image"]
                 if len(img) > w_img:        # keep the end: name and tag matter most
@@ -1869,8 +1923,9 @@ class App(object):
                     msc = "" if m.get("score") is None else "%.1f" % m["score"]
                     fixed = ("fixed in " + max(m.get("fixed", []), key=ps_vulndb._vt)) if m.get("fixed") \
                         else "no fix yet"
-                    out.append(("      %-8s %5s  %-16s  %-35s  %s" % (
-                        SEV_LABEL.get(m["severity"], "?"), msc, m["cve"], fixed, m.get("summary", "")),
+                    out.append(("      %-8s %5s  %-16s %-3s  %-35s  %s" % (
+                        SEV_LABEL.get(m["severity"], "?"), msc, m["cve"], "KEV" if ps_vulndb.is_kev(m) else "",
+                        fixed, m.get("summary", "")),
                         A.get(m["severity"], 0), m))
         return out
 
@@ -2501,6 +2556,7 @@ class App(object):
         ("value", "http_timeout", "Timeout per CVE query (seconds)", "int"),
         ("value", "cache_ttl_hours", "Keep CVE answers (hours)", "int"),
         ("value", "cve_processes_per_core", "CVE check: processes per core (full scan; from the next start)", "int"),
+        ("flag", "use_kev", "Mark exploited CVEs (CISA KEV catalog, from the next start)", None),
         ("head", None, "", None),
         ("head", None, "Storage (scan results: now, CVE cache and log: from the next start)", None),
         ("value", "results_dir", "Scan results (empty = results/ in the program directory)", "dir"),
@@ -2909,15 +2965,24 @@ class App(object):
         self.cursor = None
 
     # --- CVE list (F4) -------------------------------------------------------------
-    def open_cvepick(self):
+    def open_cvepick(self, text=""):
         """All CVEs of the shown result (any severity) to pick for the CVE
-        filter; a CVE ID that is not in the list can be looked up at OSV."""
+        filter; a CVE ID that is not in the list can be looked up at OSV.
+        Exploited CVEs (CISA KEV) first; text 'kev' (key K): only them."""
         results = dict((m, self.checker.get(m)) for m in self.rows())
         items = ps_data.cve_catalog(results)
+        for c in items:
+            c["kev"] = (ps_vulndb.kev_info(c["cve"]) or {}).get("added", "")
+        items.sort(key=lambda c: 0 if c["kev"] else 1)          # stable: CVSS order within
         cur = set(t.upper() for t in re.split(r"[,\s]+", self.filter.text.strip()) if t)
         self.cvepick = {"items": items, "sel": set(c["cve"] for c in items if c["cve"] in cur),
-                        "cur": 0, "top": 0, "filter": LineEdit(""), "lookup": None}
-        if not items:
+                        "cur": 0, "top": 0, "filter": LineEdit(text), "lookup": None}
+        if text == "kev" and not any(c["kev"] for c in items):
+            st = ps_vulndb.KEV_STATE
+            self.message("No CVE of the shown result is in the CISA KEV catalog%s" % (
+                (" of %s" % st["released"]) if st.get("count") else
+                " - it is not loaded%s" % ((" (%s)" % st["error"]) if st.get("error") else " yet")))
+        elif not items:
             self.message("No CVEs in the shown result yet (scan / CVE check first) - "
                          "type a CVE ID and press Enter to look it up at OSV")
 
@@ -2926,6 +2991,8 @@ class App(object):
         f = p["filter"].text.strip().lower()
         if not f:
             return p["items"]
+        if f == "kev":                          # exploited in the wild (CISA KEV)
+            return [c for c in p["items"] if c.get("kev")]
         return [c for c in p["items"] if f in c["cve"].lower() or f in c["summary"].lower()
                 or any(f in n.lower() for n in c["packages"])]
 
@@ -3007,15 +3074,16 @@ class App(object):
         w = min(W - 4, 150)
         h = H - 4
         y, x = 2, (W - w) // 2
-        self._box(y, x, h, w, "CVEs of the result (%d of %d selected) - all severities"
-                  % (len(p["sel"]), len(p["items"])))
+        nkev = sum(1 for c in p["items"] if c.get("kev"))
+        self._box(y, x, h, w, "CVEs of the result (%d of %d selected, %d exploited - type kev) - all severities"
+                  % (len(p["sel"]), len(p["items"]), nkev))
         self.put(y + 1, x + 2, "Filter: ", A["dim"])
         self.put(y + 1, x + 10, (p["filter"].text + "_").ljust(w - 13), A["field_f"], w - 13)
         body = h - 6
         vis = self._cvepick_visible()
-        fmt = " %s %-16s %-8s %4s %5s  %-22s %s"
-        self.put(y + 2, x + 2, fmt % ("   ", "CVE", "SEVERITY", "CVSS", "HOSTS", "PACKAGE", "SUMMARY"),
-                 A["head"], w - 4)
+        fmt = " %s %-16s %-10s %-8s %4s %5s  %-22s %-22s %s"
+        self.put(y + 2, x + 2, fmt % ("   ", "CVE", "KEV SINCE", "SEVERITY", "CVSS", "HOSTS", "", "PACKAGE",
+                                      "SUMMARY"), A["head"], w - 4)
         typed = p["filter"].text.strip().upper()
         if not vis:
             lines = self._cvepick_lookup_lines(typed)
@@ -3031,16 +3099,18 @@ class App(object):
                 pk = c["packages"][0] if c["packages"] else "-"
                 if len(c["packages"]) > 1:
                     pk += " (+%d)" % (len(c["packages"]) - 1)
-                txt = fmt % ("[x]" if c["cve"] in p["sel"] else "[ ]", c["cve"], SEV_LABEL.get(c["severity"], "?"),
-                             "" if c["score"] is None else "%.1f" % c["score"], len(c["hosts"]), pk[:22],
-                             c["summary"])
+                hs = sorted(c["hosts"])
+                hn = ", ".join(hs[:2]) + (" +%d" % (len(hs) - 2) if len(hs) > 2 else "")
+                txt = fmt % ("[x]" if c["cve"] in p["sel"] else "[ ]", c["cve"], c.get("kev") or "",
+                             SEV_LABEL.get(c["severity"], "?"), "" if c["score"] is None else "%.1f" % c["score"],
+                             len(hs), hn[:22], pk[:22], c["summary"])
                 a = A["sel"] if idx == p["cur"] else A.get(c["severity"], 0)
                 self.put(y + 3 + i, x + 2, txt.ljust(w - 4), a, w - 4)
             if len(vis) > body:
                 self.put(y + 2, x + w - 16, "[%d-%d/%d]" % (p["top"] + 1, min(len(vis), p["top"] + body), len(vis)),
                          A["dim"])
-        self.put(y + h - 2, x + 2, "Space: select  Ctrl-A: all/none shown  Ctrl-N: clear selection  type: filter  "
-                 "Enter: apply (nothing selected: remove the CVE filter; unknown CVE ID: ask OSV)  Esc: cancel",
+        self.put(y + h - 2, x + 2, "Space: select  Ctrl-A: all/none shown  Ctrl-N: clear selection  type: filter "
+                 "(kev: exploited)  Enter: apply (nothing selected: remove the CVE filter; unknown CVE ID: ask OSV)  Esc: cancel",
                  A["dim"], w - 4)
         self.cursor = None
 
@@ -3281,6 +3351,8 @@ class App(object):
             self.focus = "target"
         elif k == "f":
             self.focus = "filter"
+        elif k == "K":
+            self.open_cvepick("kev")            # the exploited CVEs of all hosts (CISA KEV)
         elif k == "*":
             self.reset_fields()
         elif k in ("R", curses.KEY_F5):

@@ -118,7 +118,7 @@ class Server(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.cfg = ps_config.load()
-        self.cfg.update({"results_dir": os.path.join(self.tmp, "results"), "cache_dir": os.path.join(self.tmp, "cache"),
+        self.cfg.update({"results_dir": os.path.join(self.tmp, "results"), "cache_dir": os.path.join(self.tmp, "cache"), "use_kev": False,
                          "auto_cve": False, "min_severity": "HIGH"})
         ps_backend.save_data(self.cfg, "*", "*", ROWS, CVE)
         self.web = ps_web.Web(pkgscope, self.cfg, "*")
@@ -173,6 +173,25 @@ class Server(unittest.TestCase):
         # without 'open' the row is collapsed again: kept by the browser, not the server
         d = json.loads(self.get("/api/detail?host=web01&tab=0")[1])
         self.assertFalse([ln for ln in d["lines"] if ln["k"] == "cve"])
+
+    def test_exploited_overview(self):
+        import ps_vulndb
+        old = (ps_vulndb.KEV, dict(ps_vulndb.KEV_STATE))
+        try:
+            ps_vulndb.KEV = {"CVE-2026-1": ["2026-12-01", "Known", "2026-12-22", "Apply updates.", "OpenSSL RCE"]}
+            ps_vulndb.KEV_STATE.update(count=1, released="2026-12-16", version=old[1]["version"] + 1)
+            pop = json.loads(self.get("/api/kev")[1])["popup"]
+            text = "\n".join(pop["lines"])
+            self.assertIn("CVE-2026-1", text)
+            self.assertIn("web01", text)
+            self.assertIn("ransomware", text)
+            st = json.loads(self.get("/api/state?cve=kev")[1])
+            self.assertEqual([r["minion"] for r in st["rows"]], ["web01"])
+            self.assertIn("KEV1", st["rows"][0]["cves"])
+        finally:
+            ps_vulndb.KEV = old[0]
+            ps_vulndb.KEV_STATE.clear()
+            ps_vulndb.KEV_STATE.update(old[1], version=old[1]["version"] + 2)
 
     def test_export(self):
         r, body = self.get("/export/packages.csv?pkg=bash")

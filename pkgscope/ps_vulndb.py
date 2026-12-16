@@ -904,6 +904,78 @@ def row_fingerprint(row, component, cfg):
     return hashlib.sha1(json.dumps(data, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
+# --- CISA KEV: vulnerabilities known to be exploited ------------------------
+# The catalog of CVEs that are exploited in the wild (CISA, Known Exploited
+# Vulnerabilities, about 1.5 MB of JSON). Loaded once per cache time in the
+# background; only the list is fetched, nothing about the hosts is sent.
+KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+KEV = {}            # CVE ID -> [date added, known ransomware use, due date, required action, name]
+KEV_STATE = {"version": 0, "catalog": "", "released": "", "count": 0, "error": "", "source": ""}
+
+
+def kev_info(cve):
+    """-> {"added", "ransomware", "due", "action", "name"} if the CVE is in
+    the KEV catalog, else None."""
+    k = KEV.get((cve or "").upper())
+    if not k:
+        return None
+    return {"added": k[0], "ransomware": k[1], "due": k[2], "action": k[3], "name": k[4]}
+
+
+def is_kev(m):
+    return (m.get("cve") or "").upper() in KEV
+
+
+def _kev_compact(raw):
+    out = {}
+    for v in (raw or {}).get("vulnerabilities") or []:
+        cid = (v.get("cveID") or "").upper()
+        if cid:
+            out[cid] = [v.get("dateAdded", ""), v.get("knownRansomwareCampaignUse", ""), v.get("dueDate", ""),
+                        (v.get("requiredAction") or "")[:300], (v.get("vulnerabilityName") or "")[:200]]
+    return {"catalog": raw.get("catalogVersion", ""), "released": (raw.get("dateReleased") or "")[:10], "cves": out}
+
+
+def load_kev(cfg, http, base):
+    """Fill KEV from the cache (younger than cache_ttl_hours) or from CISA;
+    if the download fails, an older cached copy is used."""
+    global KEV
+    if not cfg.get("use_kev", True):
+        KEV_STATE.update(error="off (setting use_kev)")
+        return
+    path = os.path.join(base, "kev.json")
+    ttl = float(cfg.get("cache_ttl_hours", 24)) * 3600
+    data, source = None, ""
+    try:
+        if time.time() - os.path.getmtime(path) < ttl:
+            with open(path) as fh:
+                data, source = json.load(fh), "cache"
+    except (OSError, IOError, ValueError):
+        data = None
+    if data is None:
+        try:
+            data, source = _kev_compact(http.request(cfg.get("kev_url") or KEV_URL)), "CISA"
+            if not os.path.isdir(base):
+                os.makedirs(base, 0o700)
+            tmp = path + ".%d.tmp" % os.getpid()
+            with open(tmp, "w") as fh:
+                json.dump(data, fh)
+            os.rename(tmp, path)
+        except (HttpError, OSError, IOError, ValueError) as e:
+            KEV_STATE["error"] = "CISA KEV list not loaded: %s" % e
+            log.warning("%s", KEV_STATE["error"])
+            try:
+                with open(path) as fh:
+                    data, source = json.load(fh), "cache (older than %.0f h)" % (ttl / 3600)
+            except (OSError, IOError, ValueError):
+                return
+    KEV = dict(data.get("cves") or {})
+    KEV_STATE.update(catalog=data.get("catalog", ""), released=data.get("released", ""), count=len(KEV),
+                     source=source, version=KEV_STATE["version"] + 1)
+    log.info("CISA KEV: %d exploited CVEs (catalog %s of %s, from %s)", len(KEV), KEV_STATE["catalog"],
+             KEV_STATE["released"], source)
+
+
 def _shutdown(executor):
     """Shut an executor down without waiting; queued work is dropped
     (cancel_futures: Python 3.9+)."""
@@ -960,6 +1032,11 @@ class CveChecker(object):
         self.memo = collections.OrderedDict()
         self.memo_lock = threading.Lock()
         self.memo_hits = 0
+        if not child:
+            # the CISA KEV catalog (exploited CVEs), in the background
+            kt = threading.Thread(target=load_kev, args=(cfg, http, ps_config.cache_path(cfg)), name="kev")
+            kt.daemon = True
+            kt.start()
         self.check_id = 0           # +1 when a check is finished (worker processes clear their memo)
         self.reused = 0             # hosts of this check whose unchanged result was taken over
         self.closing = False        # close(): quitting, nothing new is started

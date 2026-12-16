@@ -25,6 +25,43 @@ REC = {
 }
 
 
+class Kev(unittest.TestCase):
+    RAW = {"catalogVersion": "2026.12.16", "dateReleased": "2026-12-16T12:00:00Z", "vulnerabilities": [
+        {"cveID": "CVE-2026-1", "dateAdded": "2026-12-09", "knownRansomwareCampaignUse": "Known",
+         "dueDate": "2026-12-30", "requiredAction": "Apply updates.", "vulnerabilityName": "X RCE"}]}
+
+    def tearDown(self):
+        V.KEV = {}
+        V.KEV_STATE.update(count=0, error="", version=V.KEV_STATE["version"] + 1)
+
+    def test_load_cache_and_fallback(self):
+        tmp = tempfile.mkdtemp()
+
+        class Http(object):
+            calls, fail = 0, False
+
+            def request(self, url, data=None):
+                Http.calls += 1
+                if Http.fail:
+                    raise V.HttpError(0, "offline")
+                return Kev.RAW
+        cfg = {"cache_ttl_hours": 24}
+        V.load_kev(cfg, Http(), tmp)
+        self.assertEqual(V.KEV_STATE["count"], 1)
+        self.assertTrue(V.is_kev({"cve": "cve-2026-1"}))
+        self.assertEqual(V.kev_info("CVE-2026-1")["ransomware"], "Known")
+        V.load_kev(cfg, Http(), tmp)                        # within the cache time: no request
+        self.assertEqual(Http.calls, 1)
+        os.utime(os.path.join(tmp, "kev.json"), (0, 0))     # expired and offline: the old list is used
+        Http.fail = True
+        V.KEV = {}
+        V.load_kev(cfg, Http(), tmp)
+        self.assertTrue(V.is_kev({"cve": "CVE-2026-1"}))
+        self.assertIn("older", V.KEV_STATE["source"])
+        V.load_kev({"use_kev": False}, Http(), tmp)
+        self.assertIn("off", V.KEV_STATE["error"])
+
+
 class UnchangedHosts(unittest.TestCase):
     ROW = {"minion": "h1", "os_id": "debian", "os_version_id": "12", "containers": [],
            "findings": [{"category": "package", "location": "host",
@@ -33,7 +70,7 @@ class UnchangedHosts(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.mkdtemp()
         cfg = ps_config.load()
-        cfg.update({"cache_dir": tmp, "log_dir": tmp, "cve_processes": 1, "use_nvd": False})
+        cfg.update({"cache_dir": tmp, "log_dir": tmp, "cve_processes": 1, "use_nvd": False, "use_kev": False})
         self.c = V.CveChecker(cfg)
         self.prev = {"state": "done", "matches": [{"cve": "CVE-2026-1", "severity": "HIGH"}], "notes": [],
                      "ecos": ["Debian:12"], "checked": V.time.time(),
@@ -82,7 +119,7 @@ class WorkerProcesses(unittest.TestCase):
         # no packages: no network, but the whole way through a worker process
         tmp = tempfile.mkdtemp()
         cfg = ps_config.load()
-        cfg.update({"cache_dir": tmp, "log_dir": tmp, "cve_processes": 2, "use_nvd": False})
+        cfg.update({"cache_dir": tmp, "log_dir": tmp, "cve_processes": 2, "use_nvd": False, "use_kev": False})
         c = V.CveChecker(cfg)
         row = {"minion": "h1", "os_id": "debian", "os_version_id": "12", "findings": [], "containers": []}
         try:
@@ -229,7 +266,7 @@ class SharedAnswers(unittest.TestCase):
 
     def test_second_host_reuses_answers(self):
         with tempfile.TemporaryDirectory() as d:
-            cfg = dict(copy.deepcopy(ps_config.DEFAULTS), cache_dir=d, use_nvd=False)
+            cfg = dict(copy.deepcopy(ps_config.DEFAULTS), cache_dir=d, use_nvd=False, use_kev=False)
             ch = V.CveChecker(cfg)
             calls = []
             ch.osv.query = lambda eco, name, ver: calls.append((eco, name, ver)) or [REC]

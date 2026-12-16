@@ -406,6 +406,7 @@ The UI says "host" for both backends; with Salt a host is a minion.
 
 | Key | Function |
 |---|---|
+| `K` | exploited CVEs: every CVE of all hosts that is in the CISA KEV catalog (exploited in the wild), with the date it was added, hosts and packages - the CVE list (`F4`) filtered to `kev` |
 | `p` `t` `f` | enter Pkg / target / CVE filter (`F2` also enters Pkg). All three start with `*` (= everything); the first character typed replaces it; a field left empty shows `*` again. All three search the same way: without `*`/`?` a word of the name starts with the text (`len` finds `lenovo01`, `ovo` does not); with `*`/`?` a pattern from the start of the name, more may follow (`*ovo` and `*ov` find `lenovo01`). Pkg: a name (`php` also finds `php8.2-fpm`, `libphp`), a pattern (`php*`, `*php`, `pyth?n` = one character), several separated by comma or space (`httpd,apache2` - one of them is enough, for a package named differently on different distributions) or `*` alone for all packages; the deep search (`F6`/`F7`) takes one name at a time. Target: globs (`pod*`, `web?1`), several separated by comma or space (`web*,db01`), `L@a,b`; with Salt also compound targets |
 | `f` CVE filter | shows only the hosts with a CVE whose ID or advisory ID matches the text - e.g. `CVE-2026-1234`, `2026-1234`, `RHSA-2026:`, `DSA-5` - and everywhere only these CVEs: the CVE counts in the host table and all tabs below (at any severity; in the packages tab `v` hides the unaffected packages). With a Pkg search only its CVEs count. Patterns: `CVE-2026-*`, `CVE-2026-1185?`; several terms separated by comma (one of them is enough); `*` or empty = no filter. No new scan. The status line shows `CVE filter 'x': n of m hosts` |
 | `F4` CVE list | all CVEs of the shown result at any severity, with severity, CVSS, number of hosts, package and summary. Typing filters (ID, package, text), Space selects (several), Ctrl-A selects or clears all shown, Ctrl-N clears the whole selection; Enter applies the selection as CVE filter - with nothing selected it removes the CVE filter. A full CVE ID that is in no result: Enter looks it up at OSV - whether it is known and which Debian, Ubuntu or Alpine packages it names (fixed in / no fix yet). Red Hat, Rocky, Alma and SUSE publish advisories that cannot be looked up by CVE ID |
@@ -498,6 +499,31 @@ Ecosystems queried per distribution (configurable):
 Both the binary and the source package name are queried, e.g. `python3`
 and `python3.12`.
 
+### Exploited CVEs (CISA KEV)
+
+The US agency CISA keeps the [Known Exploited Vulnerabilities catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog):
+the CVEs that are exploited in the wild - about 1,850 at the end of 2026,
+a small share of all CVEs and the ones to patch first. PkgScope loads it in the background (one file of
+about 1.5 MB from cisa.gov, once per cache time; nothing is sent, and
+without internet an older copy is used) and marks these CVEs:
+
+- host table: `KEV2` in the CVE column - two of the CVEs are exploited;
+- CVE tab: a column `KEV` per package (exploited CVEs first, except when
+  sorted by package name) and `KEV` next to each such CVE;
+- CVE details: "Exploited: YES - in the CISA KEV catalog since ...", with
+  ransomware use and the action CISA requires;
+- `K` (web view: "Exploited CVEs"): the overview - every exploited CVE of
+  all hosts with the date CISA added it, severity, hosts and packages,
+  in the CVE list (`F4`, where `kev` in its filter does the same);
+  `Ctrl-A`, Enter makes them the CVE filter;
+- `kev` in the CVE filter: only the exploited CVEs and their hosts;
+- CSV export: column `kev_added`; `--cron` names them in its summary.
+
+An exploited CVE is shown at any severity - "high+" does not hide an
+exploited "medium" one. The info page (`i`) shows the catalog version.
+Switch it off with `"use_kev": false` (settings page `S`); `kev_url` sets
+another address (a mirror).
+
 ### What data leaves the network
 
 Only **ecosystem, package name and version** are sent to OSV or NVD, e.g.
@@ -568,6 +594,7 @@ Loaded in this order: `/etc/pkgscope.json`,
 | `proxy` | e.g. `http://proxy.example.local:3128` (otherwise `HTTPS_PROXY`) |
 | `nvd_api_key` | [NVD API key](https://nvd.nist.gov/developers/request-an-api-key); without a key max. 5 requests per 30 s |
 | `use_nvd`, `use_osv` | sources on/off |
+| `use_kev`, `kev_url` | mark exploited CVEs from the CISA KEV catalog (default on), its address (empty = cisa.gov) |
 | `osv_url`, `nvd_url` | API addresses (settings page `S`), default `https://api.osv.dev/v1` and `https://services.nvd.nist.gov/rest/json/cves/2.0` - e.g. for an internal mirror |
 | `min_severity` | initial severity filter: `UNKNOWN` (= all), `LOW`, `MEDIUM`, `HIGH` (default), `CRITICAL` |
 | `severity_source` | where the severity (labels, colours, counts, filter) comes from: `cvss` (default; derived from the CVSS score - 9.0+ critical, 7.0+ high, 4.0+ medium - or, without a score, the distribution's rating) or `distro` (the distribution's rating, e.g. Debian urgency, Red Hat impact; without one from the score). Distributions often rate lower than the CVSS score, e.g. Debian `low` for an issue with CVSS 9.8 that is not exploitable in its build |

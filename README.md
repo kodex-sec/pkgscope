@@ -33,6 +33,10 @@ Try it without servers: `./pkgscope/pkgscope.py --demo` (see [Quick start](#quic
   and CVEs that only affect kernels that are not running are dimmed.
 - **CVE filter** - which hosts are affected by a CVE or advisory
   (`CVE-2026-1234`, `RHSA-2026:`, `CVE-2026-*`).
+- **Exploited CVEs** - CVEs in the [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)
+  catalog (exploited in the wild) are marked `KEV`, listed first and never
+  hidden by the severity filter; `K` lists them for all hosts, `kev` in
+  the CVE filter shows only them.
 - **Deep search** for software that is not a package: files, programs,
   processes, systemd units, container ENV and image layers.
 - **Robust** - unreachable hosts keep their last data (marked `STALE`),
@@ -186,7 +190,8 @@ The help page (`?`) lists every command that runs on the hosts.
 - **Data sent to the internet:** only ecosystem, package name and version
   to `api.osv.dev` (and, for the deep search, product and version to
   `services.nvd.nist.gov`) - no host names, IP addresses or other host
-  data. A proxy can be set.
+  data. The CISA KEV catalog is downloaded from `cisa.gov` (nothing is
+  sent). A proxy can be set.
 - **On the hosts** the check script runs as root and only reads. The deep
   search (`F6`/`F7`) also calls found programs with `--version` (only root-owned
   binaries outside home and temp directories) and runs `exec` in running

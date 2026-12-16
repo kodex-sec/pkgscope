@@ -23,6 +23,7 @@ import time
 
 import ps_backend
 import ps_config
+import ps_vulndb
 import ps_web
 from ps_log import log
 
@@ -93,11 +94,16 @@ def cve_summary(v):
     states = {}
     sev = {}
     ids = set()
+    kev = set()
+    kev_n = 0
     for r in res.values():
         states[r.get("state")] = states.get(r.get("state"), 0) + 1
         for m in r.get("matches") or []:
             sev[m.get("severity")] = sev.get(m.get("severity"), 0) + 1
             ids.add(m.get("cve"))
+            if ps_vulndb.is_kev(m):
+                kev.add(m.get("cve"))
+                kev_n += 1
     parts = ["%d checked" % (len(res) - reused)]
     if reused:
         parts.append("%d unchanged (result taken over)" % reused)
@@ -108,8 +114,11 @@ def cve_summary(v):
     n = sum(sev.values())
     by = ", ".join("%d %s" % (sev[k], k.lower()) for k in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
                    if sev.get(k))
-    return "CVE check of %d hosts: %s - %d different CVEs, %d findings on the hosts%s" % (
+    out = "CVE check of %d hosts: %s - %d different CVEs, %d findings on the hosts%s" % (
         len(res), ", ".join(parts), len(ids), n, (" (%s)" % by) if by else "")
+    if kev:
+        out += "; EXPLOITED in the wild (CISA KEV): %d CVEs, %d findings" % (len(kev), kev_n)
+    return out
 
 
 def _scan(v, target, csv_dir):

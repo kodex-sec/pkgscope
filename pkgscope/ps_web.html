@@ -98,12 +98,13 @@ dialog a { color: var(--accent); }
 <div class="bar">
   <label title="php: a word starts with it; php* / *php / pyth?n: pattern; httpd,apache2: one of them">Pkg <input type="text" id="pkg" placeholder="*" spellcheck="false"></label>
   <label title="host names in the loaded scan: web, web*, *01, several separated by comma">Target <input type="text" id="target" placeholder="*" spellcheck="false"></label>
-  <label title="CVE or advisory ID: CVE-2026-1234, 2026-1234, RHSA-2026:, CVE-2026-*; several separated by comma">CVE <input type="text" id="cve" placeholder="*" spellcheck="false"></label>
+  <label title="CVE or advisory ID: CVE-2026-1234, 2026-1234, RHSA-2026:, CVE-2026-*; several separated by comma; kev = exploited in the wild (CISA KEV)">CVE <input type="text" id="cve" placeholder="*" spellcheck="false"></label>
   <label>Severity <select id="sev"></select></label>
   <label>Distro <select id="distro"></select></label>
   <label>Sort <select id="sort"></select></label>
   <label><input type="checkbox" id="vuln"> vulnerable only</label>
   <button id="reset" title="Pkg, Target and CVE back to everything (key *)">Reset</button>
+  <button id="kevbtn" title="The CVEs of all hosts that are exploited in the wild (CISA KEV) - key K">Exploited CVEs</button>
   <span class="enter" id="enterhint" hidden>Enter: search</span>
 </div>
 <div id="error" hidden></div>
@@ -127,7 +128,7 @@ dialog a { color: var(--accent); }
   <div class="detail" id="detail"></div>
 </div>
 <div class="hint">Pkg, Target and CVE search when Enter is pressed (Esc: back to the shown search).
-  Keys: &uarr; &darr; host, &larr; &rarr; or 1-5 tab, / Pkg field, * reset the search. Click a package row in the CVE tab to show its CVEs, a CVE or package for its details.
+  Keys: &uarr; &darr; host, &larr; &rarr; or 1-5 tab, / Pkg field, * reset the search, K exploited CVEs. Click a package row in the CVE tab to show its CVEs, a CVE or package for its details.
   New scans run in the console (pkgscope.py); this page loads a newer saved result by itself. PkgScope {{VERSION}}</div>
 <dialog id="pop"><div class="dh"><span id="poptitle"></span><button id="popclose">Close</button></div><pre id="poptext"></pre></dialog>
 <script>
@@ -368,6 +369,10 @@ function resetSearch() {
   loadState();
 }
 $("reset").addEventListener("click", resetSearch);
+async function showKev() {
+  try { showPopup((await api("/api/kev")).popup); } catch (e) { showError(e.message); }
+}
+$("kevbtn").addEventListener("click", showKev);
 for (const k of TEXT) {
   $(k).addEventListener("input", markPending);
   $(k).addEventListener("keydown", (e) => {
@@ -411,6 +416,8 @@ document.addEventListener("keydown", (e) => {
     setTab(parseInt(e.key, 10) - 1);
   } else if (e.key === "*") {
     resetSearch();
+  } else if (e.key === "K") {
+    showKev();
   } else if (e.key === "/") {
     $("pkg").focus(); $("pkg").select();
     e.preventDefault();
