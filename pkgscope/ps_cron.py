@@ -80,6 +80,38 @@ def run(pk, cfg, target, csv_dir=None, cve=True):
         os._exit(130)
 
 
+def cve_summary(v):
+    """'CVE check of 61 hosts: 4 checked, 57 unchanged (result taken over) -
+    812 different CVEs, 9876 findings on the hosts (120 critical, ...)' -
+    every severity; a CVE on several hosts is one CVE, several findings."""
+    if not v.cfg.get("auto_cve", True):
+        return "CVE check skipped (--no-cve)"
+    res = v.checker.export()
+    if not res:
+        return "CVE check: no host to check"
+    reused = v.checker.reused
+    states = {}
+    sev = {}
+    ids = set()
+    for r in res.values():
+        states[r.get("state")] = states.get(r.get("state"), 0) + 1
+        for m in r.get("matches") or []:
+            sev[m.get("severity")] = sev.get(m.get("severity"), 0) + 1
+            ids.add(m.get("cve"))
+    parts = ["%d checked" % (len(res) - reused)]
+    if reused:
+        parts.append("%d unchanged (result taken over)" % reused)
+    if states.get("incomplete"):
+        parts.append("%d INCOMPLETE (queries failed - more CVEs may be missing)" % states["incomplete"])
+    if states.get("error"):
+        parts.append("%d failed" % states["error"])
+    n = sum(sev.values())
+    by = ", ".join("%d %s" % (sev[k], k.lower()) for k in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
+                   if sev.get(k))
+    return "CVE check of %d hosts: %s - %d different CVEs, %d findings on the hosts%s" % (
+        len(res), ", ".join(parts), len(ids), n, (" (%s)" % by) if by else "")
+
+
 def _scan(v, target, csv_dir):
     v.start_search("*")
     run_ = v.run
@@ -97,6 +129,7 @@ def _scan(v, target, csv_dir):
     say(v.msg or v.run_summary(run_))
     if run_.state == "error" or v.msg_err:
         return 1
+    say(cve_summary(v))
     rows = run_.snapshot()
     bad = sorted(m for m, r in rows.items() if r.get("error") or r.get("stale"))
     if bad:

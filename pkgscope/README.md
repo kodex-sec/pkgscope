@@ -111,8 +111,18 @@ every severity and all packages (`pkgscope-cves-YYYYMMDD-HHMM.csv`,
 `pkgscope-packages-YYYYMMDD-HHMM.csv`, readable by the owner only; old
 files are not deleted).
 
-The output is a few lines with the time (for the cron mail or a log file);
-exit code 0 = done (also when hosts were unreachable - the output names
+The output is a few lines with the time (for the cron mail or a log file):
+
+```
+2026-12-16 02:15:00  full scan of '*' started (Salt, then SSH)
+2026-12-16 02:21:40  Salt 58 + SSH 3 done: 61/61 hosts in 6:40 - result saved: ~/pkgscope/results/...
+2026-12-16 02:21:40  CVE check of 61 hosts: 4 checked, 57 unchanged (result taken over) - 812 different CVEs, 9876 findings on the hosts (120 critical, 2400 high, ...)
+```
+
+A CVE on several hosts is one CVE but several findings; "INCOMPLETE" there
+means queries failed and CVEs may be missing.
+
+Exit code 0 = done (also when hosts were unreachable - the output names
 them), 1 = the scan or saving failed, 3 = another cron scan is still
 running (nothing is done; a slow scan never overlaps the next one).
 `--no-cve` skips the CVE check.
