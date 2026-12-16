@@ -12,7 +12,7 @@ advisories of each distribution, so backported fixes are taken into account.
 It runs through **Salt** or plain **ssh**; nothing is installed on the
 servers, and the servers need no internet access.
 
-![PkgScope --demo: the host table; a search for glibc,libc6 finds the C library on Rocky and Debian, * resets it; the CVE tab of app01 with the running kernel expanded into its CVEs and the details of CVE-2025-21737; the containers of app01 with the packages of the Alpine container db-1](docs/demo.gif)
+![PkgScope --demo: the host table with the exploited CVEs (KEV2) of each host; a search for glibc,libc6 finds the C library on Rocky and Debian, * resets it; K lists the CVEs of all hosts that are exploited in the wild, they become the CVE filter; the details of the exploited kernel CVE CVE-2026-52910; the containers of app01](docs/demo.gif)
 
 Try it without servers: `./pkgscope/pkgscope.py --demo` (see [Quick start](#quick-start)).
 
@@ -54,15 +54,22 @@ Try it without servers: `./pkgscope/pkgscope.py --demo` (see [Quick start](#quic
 
 The host table and the CVE tab of a host: the affected packages of the
 host and of its containers (with image) and the update that fixes all of
-their CVEs - kernels that are not running are dimmed:
+their CVEs - packages with exploited CVEs (`KEV`) first, kernels that are
+not running dimmed:
 
-![PkgScope in the console: three hosts with OS, containers, number of packages and CVE counts; the CVE tab of app01 lists the affected packages of the host and of its containers (with image) and the update that fixes all of their CVEs - kernels that are not running dimmed](docs/screenshot1.png)
+![PkgScope in the console: three hosts with OS, containers, number of packages and CVE counts, two exploited CVEs each (KEV2); the CVE tab of app01 lists the affected packages of the host and of its containers (with image), those with exploited CVEs first, and the update that fixes all of their CVEs - kernels that are not running dimmed](docs/screenshot1.png)
 
-Details of a CVE (Enter on a CVE): severity and CVSS vector, the affected
-packages, the fixed version, the advisories of the distribution and its
-description:
+The CVEs of all hosts that are exploited in the wild (`K`, from the CISA
+KEV catalog) - patch these first - with the date they were added, the
+hosts and packages:
 
-![CVE details: CVE-2025-21737, critical, CVSS 9.1 with vector, the affected kernel packages, fixed in 6.12.0-264.24.1.el10_3, advisories RLSA/RHSA and the text of the kernel security update](docs/screenshot2.png)
+![K: the five exploited CVEs of the three hosts with the date CISA added them, severity, CVSS, the hosts (app01, db01, web01) and the package - kernel, firefox-esr, libxslt, libfreetype6, openssh](docs/screenshot7.png)
+
+Details of a CVE (Enter on a CVE): whether it is exploited, severity and
+CVSS vector, the affected packages, the fixed version, the advisories of
+the distribution and its description:
+
+![CVE details of CVE-2026-52910, critical, CVSS 9.1: exploited - in the CISA KEV catalog since 2026-12-09 with the required action; the affected kernel packages, the fixed version, advisories and the text of the security update](docs/screenshot2.png)
 
 The packages of a host with their CVEs and the update that fixes them -
 older kernels that are not running are dimmed, the running one is marked:
