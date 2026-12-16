@@ -3082,7 +3082,7 @@ class App(object):
         body = h - 6
         vis = self._cvepick_visible()
         fmt = " %s %-16s %-10s %-8s %4s %5s  %-22s %-22s %s"
-        self.put(y + 2, x + 2, fmt % ("   ", "CVE", "KEV SINCE", "SEVERITY", "CVSS", "HOSTS", "", "PACKAGE",
+        self.put(y + 2, x + 2, fmt % ("   ", "CVE", "KEV SINCE", "SEVERITY", "CVSS", "#", "HOSTS", "PACKAGE",
                                       "SUMMARY"), A["head"], w - 4)
         typed = p["filter"].text.strip().upper()
         if not vis:
