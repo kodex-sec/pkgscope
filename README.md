@@ -1,5 +1,10 @@
 # PkgScope
 
+[![Release](https://img.shields.io/github/v/release/kodex-sec/pkgscope)](https://github.com/kodex-sec/pkgscope/releases)
+![Python 3.6+](https://img.shields.io/badge/python-3.6%2B-blue)
+![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
+[![License: MIT](https://img.shields.io/github/license/kodex-sec/pkgscope)](LICENSE)
+
 **Package inventory and CVE scanner for Linux server fleets.**
 
 PkgScope collects every installed package of your servers - including the
