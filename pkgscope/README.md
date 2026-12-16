@@ -521,8 +521,9 @@ without internet an older copy is used) and marks these CVEs:
 
 An exploited CVE is shown at any severity - "high+" does not hide an
 exploited "medium" one. The info page (`i`) shows the catalog version.
-Switch it off with `"use_kev": false` (settings page `S`); `kev_url` sets
-another address (a mirror).
+Switch it off with `"use_kev": false`, or set another address (an
+internal mirror) in `kev_url` - both on the settings page `S`, next to the
+OSV and NVD addresses.
 
 ### What data leaves the network
 
@@ -594,7 +595,7 @@ Loaded in this order: `/etc/pkgscope.json`,
 | `proxy` | e.g. `http://proxy.example.local:3128` (otherwise `HTTPS_PROXY`) |
 | `nvd_api_key` | [NVD API key](https://nvd.nist.gov/developers/request-an-api-key); without a key max. 5 requests per 30 s |
 | `use_nvd`, `use_osv` | sources on/off |
-| `use_kev`, `kev_url` | mark exploited CVEs from the CISA KEV catalog (default on), its address (empty = cisa.gov) |
+| `use_kev`, `kev_url` | mark exploited CVEs from the CISA KEV catalog (default on), its address (settings page `S`; default the catalog on cisa.gov - e.g. an internal mirror) |
 | `osv_url`, `nvd_url` | API addresses (settings page `S`), default `https://api.osv.dev/v1` and `https://services.nvd.nist.gov/rest/json/cves/2.0` - e.g. for an internal mirror |
 | `min_severity` | initial severity filter: `UNKNOWN` (= all), `LOW`, `MEDIUM`, `HIGH` (default), `CRITICAL` |
 | `severity_source` | where the severity (labels, colours, counts, filter) comes from: `cvss` (default; derived from the CVSS score - 9.0+ critical, 7.0+ high, 4.0+ medium - or, without a score, the distribution's rating) or `distro` (the distribution's rating, e.g. Debian urgency, Red Hat impact; without one from the score). Distributions often rate lower than the CVSS score, e.g. Debian `low` for an issue with CVSS 9.8 that is not exploitable in its build |

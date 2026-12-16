@@ -2557,6 +2557,7 @@ class App(object):
         ("value", "cache_ttl_hours", "Keep CVE answers (hours)", "int"),
         ("value", "cve_processes_per_core", "CVE check: processes per core (full scan; from the next start)", "int"),
         ("flag", "use_kev", "Mark exploited CVEs (CISA KEV catalog, from the next start)", None),
+        ("value", "kev_url", "CISA KEV catalog URL (exploited CVEs; from the next start)", "url"),
         ("head", None, "", None),
         ("head", None, "Storage (scan results: now, CVE cache and log: from the next start)", None),
         ("value", "results_dir", "Scan results (empty = results/ in the program directory)", "dir"),
