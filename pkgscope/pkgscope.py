@@ -367,7 +367,10 @@ class App(object):
         elif args.component:
             self._hint_saved()
         problem = ps_backend.backend_problem(cfg)
-        if problem:
+        if cfg.get("_demo"):
+            self.message("Demo: an anonymized scan of three hosts with real packages and CVEs - p: search, Enter: "
+                         "details, ?: help. Scanning is off")
+        elif problem:
             self.message("Connection '%s': %s - change it in the settings (S)" % (cfg.get("backend"), problem), True)
         elif cfg.get("_first_backend"):
             self.message("Connection '%s' saved in the settings - change it there (S) if needed" % cfg["_first_backend"])
@@ -797,9 +800,18 @@ class App(object):
             self.message("Saved result from %s available - press 'l' to load, Enter loads, R scans again"
                          % time.strftime("%Y-%m-%d %H:%M", time.localtime(d["mtime"])))
 
+    def demo_off(self, what):
+        """--demo: nothing is scanned, checked or saved in the settings."""
+        if not self.cfg.get("_demo"):
+            return False
+        self.message("Demo: %s is off - start pkgscope without --demo to scan your own hosts" % what, True)
+        return True
+
     def start_search(self, comp=None):
         """Scan the target: comp '*' = full scan (all packages), otherwise the
         deep search for one component (files, processes, containers ...)."""
+        if self.demo_off("scanning"):
+            return
         comp = comp if comp is not None else self.comp.text.strip()
         tgt = self.target.text.strip() or "*"
         if not comp:
@@ -862,6 +874,8 @@ class App(object):
 
     def rescan_selected(self):
         """R: scan only the selected host again; the other hosts keep their results."""
+        if self.demo_off("scanning"):
+            return
         vis = self.visible()
         if not vis:
             self.message("No host selected", True)
@@ -2045,6 +2059,8 @@ class App(object):
         """F6: deep search for comp on the selected host; F7: on all hosts of
         the target. A run of its own next to the shown full scan: the results
         go to tab 4 of each host and are saved (deep-searches.json)."""
+        if self.demo_off("the deep search"):
+            return
         terms = pkg_terms(comp)
         if terms and len(terms) > 1:
             # one deep search result per host: several names would replace each other
@@ -2497,6 +2513,8 @@ class App(object):
     ]
 
     def open_settings(self):
+        if self.demo_off("the settings page"):
+            return
         cfg = self.cfg
         rows = []
         for kind, key, label, typ in self.SETTINGS:
@@ -3080,6 +3098,8 @@ class App(object):
 
     def ask_recheck_cves(self, clear_cache=False):
         """c / C: the CVE check of all hosts can take minutes - ask first."""
+        if self.demo_off("the CVE check"):
+            return
         n = sum(1 for r in self.rows().values() if not r.get("error"))
         if not n:
             self.message("No results available", True)
@@ -3612,6 +3632,32 @@ def choose_backend(cfg):
                 return name
 
 
+DEMO_DATA = os.path.join(os.path.dirname(HERE), "demo", "demo-scan.json.gz")
+
+
+def setup_demo(cfg):
+    """--demo: the anonymized demo scan (demo/demo-scan.json.gz) in a
+    temporary directory, with its own results, cache and log; nothing is
+    scanned and the user's settings and results stay untouched.
+    -> the directory (removed at the end) or None."""
+    import gzip
+    import shutil
+    import tempfile
+    if not os.path.isfile(DEMO_DATA):
+        print("Demo data not found: %s" % DEMO_DATA, file=sys.stderr)
+        return None
+    d = tempfile.mkdtemp(prefix="pkgscope-demo-")
+    res = os.path.join(d, "results")
+    os.makedirs(res, 0o700)
+    with gzip.open(DEMO_DATA, "rb") as src, \
+            open(os.path.join(res, ps_backend._result_name("*", "*")), "wb") as dst:
+        shutil.copyfileobj(src, dst)
+    cfg.update({"results_dir": res, "cache_dir": os.path.join(d, "cache"), "log_dir": os.path.join(d, "log"),
+                "backend": "fake", "salt_with_ssh": False, "auto_cve": False, "default_target": "*",
+                "_demo": True})
+    return d
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="pkgscope - component and CVE scanner via Salt (console UI)")
@@ -3639,6 +3685,9 @@ def main():
                     help="read-only web view of the saved full scan of the target instead of the "
                          "console UI: --web 8765 (this host only), --web '*:8765' (from other "
                          "machines, by host name) - scans nothing, see README")
+    ap.add_argument("--demo", action="store_true",
+                    help="try it without servers: an anonymized scan of three hosts with real packages and "
+                         "CVEs (also with --web); nothing is scanned")
     ap.add_argument("--cron", action="store_true",
                     help="no console UI: full scan of the target, CVE check, result saved - for cron, "
                          "see README")
@@ -3679,6 +3728,21 @@ def main():
     if args.component and pkg_terms(args.component) is None:
         print("Invalid component name: %s" % args.component, file=sys.stderr)
         return 2
+    demo_dir = None
+    if args.demo:
+        if args.cron:
+            print("--demo and --cron do not go together (the demo scans nothing)", file=sys.stderr)
+            return 2
+        args.target = None
+        demo_dir = setup_demo(cfg)
+        if not demo_dir:
+            return 1
+        import atexit
+        import shutil
+        import signal
+        atexit.register(shutil.rmtree, demo_dir, True)
+        # ended with kill (SIGTERM): exit normally, so the directory is removed
+        signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))
     if args.web:
         # browser instead of curses: shows saved results only - no scan, no
         # connection to the hosts, no CVE check (ps_web)
@@ -3707,7 +3771,7 @@ def main():
     # Connection: --backend, else the one saved in the settings. Only at the
     # first start (nothing saved yet) it is detected: Salt if available,
     # otherwise the user is asked; the choice is saved (settings page S).
-    if not args.backend and "backend" not in ps_config.user_settings():
+    if not args.backend and not args.demo and "backend" not in ps_config.user_settings():
         if ps_backend.salt_available(cfg):
             choice = "salt"
         else:

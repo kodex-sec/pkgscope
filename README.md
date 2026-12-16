@@ -12,7 +12,9 @@ advisories of each distribution, so backported fixes are taken into account.
 It runs through **Salt** or plain **ssh**; nothing is installed on the
 servers, and the servers need no internet access.
 
-![PkgScope in the console: three hosts with OS, containers, number of packages and CVE counts; the CVE tab of app01 lists the affected packages of the host and of its containers (with image) and the update that fixes all of their CVEs - kernels that are not running dimmed](docs/screenshot1.png)
+![PkgScope --demo: the host table; a search for glibc,libc6 finds the C library on Rocky and Debian, * resets it; the CVE tab of app01 with the running kernel expanded into its CVEs and the details of CVE-2025-21737; the containers of app01 with the packages of the Alpine container db-1](docs/demo.gif)
+
+Try it without servers: `./pkgscope/pkgscope.py --demo` (see [Quick start](#quick-start)).
 
 ## Features
 
@@ -45,6 +47,12 @@ servers, and the servers need no internet access.
   display and CVE sources.
 
 ## Screenshots
+
+The host table and the CVE tab of a host: the affected packages of the
+host and of its containers (with image) and the update that fixes all of
+their CVEs - kernels that are not running are dimmed:
+
+![PkgScope in the console: three hosts with OS, containers, number of packages and CVE counts; the CVE tab of app01 lists the affected packages of the host and of its containers (with image) and the update that fixes all of their CVEs - kernels that are not running dimmed](docs/screenshot1.png)
 
 Details of a CVE (Enter on a CVE): severity and CVSS vector, the affected
 packages, the fixed version, the advisories of the distribution and its
@@ -82,9 +90,23 @@ or newer, standard library only.
 
 ## Quick start
 
+**Try it first - no servers needed.** `--demo` opens an anonymized scan of
+three hosts (Rocky 9, Rocky 10 with containers, Debian 13) with their real
+packages and CVEs; nothing is scanned and your settings stay untouched:
+
 ```bash
 git clone https://github.com/kodex-sec/pkgscope.git
 cd pkgscope
+./pkgscope/pkgscope.py --demo              # console UI
+./pkgscope/pkgscope.py --demo --web 8765   # or in the browser
+```
+
+Search a package with `p` (`openssl`, `glibc,libc6`), press Enter on a host
+for its CVEs, `?` for all keys, `q` to quit.
+
+**Your own hosts:**
+
+```bash
 ./pkgscope/pkgscope.py
 ```
 
@@ -193,6 +215,7 @@ salt/pkgscope/                for the Salt file server
   pkgscope-check.sh           check script that runs on the hosts
 test/fake-salt                stand-in for the salt CLI (testing without a Salt master)
 test/test_*.py                unit tests
+demo/demo-scan.json.gz        anonymized scan for --demo
 hosts.csv.example             host list for ssh
 results/, cache/, log/        scan results, CVE answers and the log (created at runtime, not in git)
 ```

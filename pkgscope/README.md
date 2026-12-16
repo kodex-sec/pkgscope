@@ -86,6 +86,7 @@ cd pkgscope/pkgscope
 ./pkgscope.py --web '*:8765'           # web view in the browser, from other machines (https)
 ./pkgscope.py --web 8765               # web view, this host only (http://127.0.0.1:8765/)
 ./pkgscope.py --cron -t '*'            # full scan + CVE check, without the UI (cron)
+./pkgscope.py --demo                   # try it: anonymized scan of three hosts, nothing is scanned
 ```
 
 Values for `--check-args` that start with `-` need the `=` form
