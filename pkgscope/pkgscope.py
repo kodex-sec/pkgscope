@@ -63,6 +63,18 @@ TABS = ["CVEs", "Host packages", "Containers/images", "Files/processes", "Notes"
 NAME_RE = re.compile(r"^(\*|(?=.*[A-Za-z0-9])[A-Za-z0-9._+*?-]+)$")   # '*' = all installed
 # packages; php* / *php / pyth?n = patterns (ps_data.search_matcher)
 
+
+def pkg_terms(text):
+    """Pkg field: one name or several separated by comma or space
+    (httpd,apache2 - the same package under different names on different
+    distributions). -> the names, [] for empty / '*', None if one is invalid."""
+    terms = [t for t in re.split(r"[,\s]+", (text or "").strip()) if t]
+    if not terms or terms == ["*"]:
+        return []
+    if any(t == "*" or not NAME_RE.match(t) for t in terms):
+        return None
+    return terms
+
 HELP = """\
 PkgScope %s - key bindings
 
@@ -77,7 +89,9 @@ Search
   Enter loads it if it exists, otherwise it is scanned once.
   p  or F2        Pkg field = search in the full scan (no new scan):
                   php (php, php8.2-fpm, libphp ...), php* (starts with php),
-                  *php (contains php), pyth?n (one character). Shows the
+                  *php (contains php), pyth?n (one character); several
+                  separated by comma: httpd,apache2 (one of them - the
+                  same package under different names). Shows the
                   hosts with matching packages or containers and only their
                   packages and CVEs. Empty or * = everything
   F6              deep search for the Pkg name on the selected host only:
@@ -458,15 +472,19 @@ class App(object):
         """Component text that filters a full scan ('' = everything)."""
         if self.component() != "*" or not (self.run or self.loaded):
             return ""
-        t = self.comp.applied.strip()
-        return "" if t in ("", "*") or not NAME_RE.match(t) else t
+        terms = pkg_terms(self.comp.applied)
+        return ",".join(terms) if terms else ""
 
     @staticmethod
     def _matcher(pat):
         """php -> a word starts with it (php, php8.2-fpm, libphp ...);
         php* / *php / pyth?n -> pattern from the start of the name
-        (ps_data.search_matcher, the same rule as Target and CVE filter)."""
-        return ps_data.search_matcher(pat, lib=True)
+        (ps_data.search_matcher, the same rule as Target and CVE filter);
+        httpd,apache2 -> one of them."""
+        oks = [ps_data.search_matcher(t, lib=True) for t in (pkg_terms(pat) or [pat])]
+        if len(oks) == 1:
+            return oks[0]
+        return lambda name: any(ok(name) for ok in oks)
 
     def view_match(self, r):
         """-> (set of package finding indexes, set of container locations)
@@ -931,8 +949,9 @@ class App(object):
         (selected host / all hosts)."""
         comp = self.comp.text.strip()
         tgt = self.target.text.strip() or "*"
-        if comp and not NAME_RE.match(comp):
-            self.message("Invalid Pkg name (allowed: A-Z a-z 0-9 . _ + -, patterns such as php* or *php*, or * / empty for all packages)", True)
+        if comp and pkg_terms(comp) is None:
+            self.message("Invalid Pkg name (allowed: A-Z a-z 0-9 . _ + -, patterns such as php* or *php*, several "
+                         "separated by comma: httpd,apache2; * / empty for all packages)", True)
             return
         if self.component() == "*" and self.target_covered(tgt):
             self.focus = "table"
@@ -2025,6 +2044,11 @@ class App(object):
         """F6: deep search for comp on the selected host; F7: on all hosts of
         the target. A run of its own next to the shown full scan: the results
         go to tab 4 of each host and are saved (deep-searches.json)."""
+        terms = pkg_terms(comp)
+        if terms and len(terms) > 1:
+            # one deep search result per host: several names would replace each other
+            self.message("The deep search (F6/F7) takes one name at a time - enter one of: %s" % ", ".join(terms), True)
+            return
         if not NAME_RE.match(comp) or comp == "*":
             self.message("Invalid Pkg name (allowed: A-Z a-z 0-9 . _ + -, patterns such as php* or *php*)", True)
             return
@@ -3651,7 +3675,7 @@ def main():
     cfg["_cli_overrides"] = dict((k, before.get(k)) for k in
                                  ("backend", "salt_cmd", "ssh_hosts_file", "check_args", "batch", "timeout",
                                   "auto_cve", "use_nvd") if cfg.get(k) != before.get(k))
-    if args.component and not NAME_RE.match(args.component):
+    if args.component and pkg_terms(args.component) is None:
         print("Invalid component name: %s" % args.component, file=sys.stderr)
         return 2
     if args.web:

@@ -18,7 +18,7 @@ servers, and the servers need no internet access.
 
 - **Full scan, then search** - one scan collects all packages (rpm, dpkg,
   apk in containers) of all hosts; afterwards searching (`php`, `php*`,
-  `*ssl*`) is instant and needs no new scan. Results are kept on disk and
+  `*ssl*`, `httpd,apache2`) is instant and needs no new scan. Results are kept on disk and
   loaded at the next start.
 - **CVE matching per distribution** via [OSV.dev](https://osv.dev):
   Red Hat, Rocky, Alma, Debian, Ubuntu, SUSE/openSUSE, Alpine - with the

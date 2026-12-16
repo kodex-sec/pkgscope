@@ -167,7 +167,7 @@ class Web(object):
         def get(k, default=""):
             return (q.get(k) or [default])[0].strip()
         pkg = get("pkg", "*") or "*"
-        v.comp.set(pkg if pk.NAME_RE.match(pkg) else "*")
+        v.comp.set(pkg if pk.pkg_terms(pkg) is not None else "*")
         v.filter.set(get("cve", "*") or "*")
         v.target.set(get("target") or self.tgt)
         sev = get("sev", self.defaults["sev"]).upper()
