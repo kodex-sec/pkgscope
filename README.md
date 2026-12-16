@@ -12,7 +12,7 @@ advisories of each distribution, so backported fixes are taken into account.
 It runs through **Salt** or plain **ssh**; nothing is installed on the
 servers, and the servers need no internet access.
 
-![PkgScope: three hosts with OS, number of containers, packages and CVE counts; the CVE tab of app01 lists the affected packages of the host and of its containers (with image) and the update that fixes them, kernels that are not running dimmed](docs/screenshot1.png)
+![PkgScope in the console: three hosts with OS, containers, number of packages and CVE counts; the CVE tab of app01 lists the affected packages of the host and of its containers (with image) and the update that fixes all of their CVEs - kernels that are not running dimmed](docs/screenshot1.png)
 
 ## Features
 
@@ -50,17 +50,28 @@ Details of a CVE (Enter on a CVE): severity and CVSS vector, the affected
 packages, the fixed version, the advisories of the distribution and its
 description:
 
-![CVE details: CVE-2025-21737, critical, CVSS 9.1, the affected kernel packages, fixed in 6.12.0-264.24.1.el10_3, advisories RLSA/RHSA and the text of the kernel security update](docs/screenshot2.png)
+![CVE details: CVE-2025-21737, critical, CVSS 9.1 with vector, the affected kernel packages, fixed in 6.12.0-264.24.1.el10_3, advisories RLSA/RHSA and the text of the kernel security update](docs/screenshot2.png)
 
 The packages of a host with their CVEs and the update that fixes them -
 older kernels that are not running are dimmed, the running one is marked:
 
-![Host packages tab: kernel, kernel-core and further packages per installed version with CVE count, top severity and the update that fixes all; kernels that are not running dimmed](docs/screenshot3.png)
+![Host packages tab of app01: 580 packages, 75 affected; kernel, kernel-core and kernel-modules per installed version with CVE count, top severity and the update that fixes all - the two older kernels not running and dimmed, the running one marked](docs/screenshot3.png)
 
 The containers of a host with image, number of packages and CVEs, below
 the packages of each container with its OS:
 
-![Containers tab: four running containers with image, package count and CVEs; below the packages of the Alpine container db-1, three of them affected, with the update that fixes them](docs/screenshot4.png)
+![Containers tab of app01: four running containers with image, package count and CVEs; below the packages of the Alpine container db-1 (container OS alpine 3.24.1), three of them affected, with the update that fixes them](docs/screenshot4.png)
+
+Several package names at once - the same library is called `glibc` on
+Rocky and `libc6` on Debian; `glibc,libc6` lists all three hosts, each with
+its packages and their CVEs:
+
+![Pkg search glibc,libc6: all three hosts, the Rocky hosts with their glibc packages, the Debian host with libc-bin and libc6; the CVE tab of app01 shows glibc with two high CVEs and the update](docs/screenshot5.png)
+
+The same in the browser (`--web`, read only) - here with the CVEs of the
+running kernel expanded; a click on a CVE or package shows its details:
+
+![Web view: the three hosts with their CVE counts, the filter fields and the five tabs; in the CVE tab of app01 the row of the running kernel is expanded into its critical CVEs with the fixed version and the advisory](docs/screenshot6.png)
 
 The screenshots show an anonymized scan: host, container and image names
 are made up, packages and CVEs are real.

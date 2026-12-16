@@ -973,9 +973,10 @@ class App(object):
             when = " of %s" % time.strftime("%Y-%m-%d %H:%M", time.localtime(self.loaded.get("saved", 0)))
         v = self.view()
         if v:
+            deep = ("F6/F7: deep search for '%s' (host/all)" % v) if "," not in v else \
+                "F6/F7: one name only"
             self.message("%d of %d hosts have packages or containers matching '%s' (full scan%s) - "
-                         "R/F5: new full scan, F6/F7: deep search for '%s' (host/all)"
-                         % (len(self.visible()), len(self.rows()), v, when, v))
+                         "R/F5: new full scan, %s" % (len(self.visible()), len(self.rows()), v, when, deep))
         else:
             self.message("All packages (full scan%s) - p: search a package in it, R/F5: new full scan, r: rescan host" % when)
 
