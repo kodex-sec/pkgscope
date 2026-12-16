@@ -85,7 +85,7 @@ cd pkgscope/pkgscope
 ./pkgscope.py '*' -t 'L@web01,web02'   # all installed packages on two minions
 ./pkgscope.py --web '*:8765'           # web view in the browser, from other machines (https)
 ./pkgscope.py --web 8765               # web view, this host only (http://127.0.0.1:8765/)
-./pkgscope.py --cron -t '*'            # full scan + CVE check + CSV, without the UI (cron)
+./pkgscope.py --cron -t '*'            # full scan + CVE check, without the UI (cron)
 ```
 
 Values for `--check-args` that start with `-` need the `=` form
@@ -95,7 +95,7 @@ Values for `--check-args` that start with `-` need the `=` form
 
 ```bash
 ./pkgscope.py --cron                       # target '*' (or default_target)
-./pkgscope.py --cron -t 'web*' --csv-dir /srv/reports/pkgscope
+./pkgscope.py --cron -t 'web*'             # the web* hosts only
 ```
 
 Does what `R` does in the console, without a screen: full scan of the
@@ -105,11 +105,11 @@ target (all packages) with the configured connection - Salt, ssh or both
 show it. Hosts that do not answer keep their last data (STALE), as in the
 console.
 
-Then two CSV files are written, as `e` and `E` in the console but for every
-host, every severity and all packages: `pkgscope-cves-YYYYMMDD-HHMM.csv`
-and `pkgscope-packages-YYYYMMDD-HHMM.csv` (with the target in the name if it
-is not `*`), by default in `exports/` in the results directory, readable by
-the owner only. Old files are not deleted.
+No CSV files are written. With `--csv-dir DIR` the CVE and package lists
+are also written there, as `e` and `E` in the console but for every host,
+every severity and all packages (`pkgscope-cves-YYYYMMDD-HHMM.csv`,
+`pkgscope-packages-YYYYMMDD-HHMM.csv`, readable by the owner only; old
+files are not deleted).
 
 The output is a few lines with the time (for the cron mail or a log file);
 exit code 0 = done (also when hosts were unreachable - the output names

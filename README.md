@@ -37,7 +37,7 @@ servers, and the servers need no internet access.
   failed CVE queries are shown as `incomplete` and never as clean, scans can
   be cancelled at any time (`Esc`).
 - **Exports** - CSV of the packages or of the CVEs.
-- **Cron** (`--cron`) - full scan, CVE check and CSV files without the UI,
+- **Cron** (`--cron`) - full scan and CVE check without the UI,
   e.g. every night.
 - **Web view** (`--web`) - the saved results in the browser, read only:
   the same filters, tabs and exports, for colleagues without a shell.
@@ -120,7 +120,7 @@ on the Salt master while scans run in the console:
 ./pkgscope/pkgscope.py --web 8765     # this host only
 ```
 
-**Every night** - scan, CVE check and CSV files without the UI:
+**Every night** - scan and CVE check without the UI:
 
 ```bash
 15 2 * * *  /opt/pkgscope/pkgscope/pkgscope.py --cron >> /var/log/pkgscope-cron.log 2>&1

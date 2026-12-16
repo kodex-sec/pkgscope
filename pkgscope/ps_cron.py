@@ -1,10 +1,10 @@
 """Full scan without the console, e.g. from cron (pkgscope.py --cron).
 
-Does what R does in the console - full scan of the target (all packages)
+Does what R does in the console: full scan of the target (all packages)
 with the configured connection (Salt, ssh or both), CVE check, result
-saved in results/ (the console and the web view load it) - and writes the
-CVE and package lists as CSV. Hosts that do not answer keep their last data
-(STALE), as in the console.
+saved in results/ (the console and the web view load it). Hosts that do
+not answer keep their last data (STALE), as in the console. Only with
+--csv-dir DIR are the CVE and package lists also written there as CSV.
 
 The console UI's own code runs without a screen (pkgscope.App, as in the web
 view), so a cron scan is the same as one started with R.
@@ -41,9 +41,9 @@ def csv_paths(csv_dir, target, stamp):
 
 def run(pk, cfg, target, csv_dir=None, cve=True):
     results = ps_backend.results_dirs(cfg)[0]
-    csv_dir = os.path.abspath(os.path.expanduser(csv_dir or os.path.join(results, "exports")))
+    csv_dir = os.path.abspath(os.path.expanduser(csv_dir)) if csv_dir else None     # CSV only on request
     for d in (results, csv_dir):
-        if not os.path.isdir(d):
+        if d and not os.path.isdir(d):
             os.makedirs(d, 0o700)        # inventory and vulnerabilities: owner only
 
     # one cron scan at a time (a slow scan must not overlap the next one)
@@ -104,8 +104,10 @@ def _scan(v, target, csv_dir):
             len(bad), len(rows), ", their last data kept as STALE" if any(rows[m].get("stale") for m in bad) else "",
             ", ".join(bad[:30]) + (" ..." if len(bad) > 30 else "")))
 
-    # CSV: every host, every severity, all packages (the console's e / E
-    # without its view filters)
+    if not csv_dir:
+        return 0
+    # --csv-dir: every host, every severity, all packages (the console's
+    # e / E without its view filters)
     v.comp.set("*")
     v.filter.set("*")
     v.target.set(target)

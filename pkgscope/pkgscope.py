@@ -11,7 +11,7 @@ Run on the Salt master:
     ./pkgscope.py php --backend local     # without Salt, this host only
     ./pkgscope.py php --salt-cmd ../test/fake-salt   # Salt code path, no master
     ./pkgscope.py --web '*:8765'          # read-only web view (ps_web), https
-    ./pkgscope.py --cron -t '*'           # scan + CVE check + CSV without the UI (ps_cron)
+    ./pkgscope.py --cron -t '*'           # scan + CVE check without the UI (ps_cron)
 
 Python standard library only (curses), Python >= 3.6.
 """
@@ -3639,10 +3639,10 @@ def main():
                          "console UI: --web 8765 (this host only), --web '*:8765' (from other "
                          "machines, by host name) - scans nothing, see README")
     ap.add_argument("--cron", action="store_true",
-                    help="no console UI: full scan of the target, CVE check, result saved, CVE and package "
-                         "lists written as CSV - for cron, see README")
+                    help="no console UI: full scan of the target, CVE check, result saved - for cron, "
+                         "see README")
     ap.add_argument("--csv-dir", metavar="DIR",
-                    help="--cron: directory of the CSV files (default: exports/ in the results directory)")
+                    help="--cron: also write the CVE and package lists as CSV into DIR")
     ap.add_argument("--web-cert", metavar="FILE", help="TLS certificate (PEM) for --web: https instead of http")
     ap.add_argument("--web-key", metavar="FILE", help="private key of --web-cert, if not in the same file")
     ap.add_argument("--version", action="version", version="pkgscope %s" % VERSION)
@@ -3691,7 +3691,7 @@ def main():
             print("--web: %s" % e, file=sys.stderr)
             return 2
     if args.cron:
-        # scan without the console (cron): same code as R, then CSV (ps_cron)
+        # scan without the console (cron): same code as R (ps_cron)
         import ps_cron
         ps_log.setup(cfg, VERSION)
         try:
