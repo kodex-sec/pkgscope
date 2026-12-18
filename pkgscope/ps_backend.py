@@ -624,6 +624,11 @@ def script_args(cfg, component, progress=False):
         a += ["--paths", ":".join(paths)]
     if cfg.get("include_remote"):
         a.append("--include-remote")
+    ign = cfg.get("process_ignore")
+    if ign is not None and ign != ps_config.DEFAULTS["process_ignore"]:
+        # only when changed: a check script before 1.7.2 in the Salt file
+        # server does not know the option (it has no ignore list at all)
+        a += ["--proc-ignore", ign]
     return a + shlex.split(cfg.get("check_args", ""))
 
 

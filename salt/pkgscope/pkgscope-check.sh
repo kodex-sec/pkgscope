@@ -31,7 +31,7 @@
 # (other users' rootless containers, /proc/*/maps, protected directories).
 # =============================================================================
 
-SCRIPT_VERSION="1.7.1"
+SCRIPT_VERSION="1.7.2"
 
 # ----------------------------------------------------------------------------
 # Defaults
@@ -53,6 +53,10 @@ PROGRESS=0
 CMD_TIMEOUT=30         # seconds for single commands (docker, podman ...)
 CUSTOM_REGEX=""
 EXTRA_PATHS=()
+# Processes not reported when the name is only in their arguments: a word
+# of the command line (or its file name) or of a parent's matches one of
+# these patterns - Salt commands and the jobs they run
+PROC_IGNORE='salt salt-* *__salt.tmp* salt://*'
 # File search (without --deep): where software is installed, no data areas.
 # /var, /home, /data, /srv/... are left out on purpose (often huge); add
 # such places with -p, e.g. -p /var/lib/tomcat -p /u01/app.
@@ -83,6 +87,11 @@ Options:
       --paths LIST        replace the default search paths, ':'-separated;
                           ~/x = x in the home of root and every user,
                           e.g. --paths '/etc:/opt:/usr:~/.local/bin'
+      --proc-ignore LIST  space-separated patterns: processes whose name is
+                          only in their arguments are not reported when a word
+                          of their command line or of a parent's matches
+                          (default: 'salt salt-* *__salt.tmp* salt://*' -
+                          Salt commands and the jobs they run); '' = none
       --deep              search the whole file system (/)
       --include-remote    also search NFS/CIFS/sshfs mounts
       --no-files          no file search
@@ -129,6 +138,7 @@ while [[ $# -gt 0 ]]; do
         --cmd-timeout)    CMD_TIMEOUT="$2"; shift 2 ;;
         --progress)       PROGRESS=1; shift ;;
         --paths)          IFS=: read -r -a SEARCH_PATHS <<<"$2"; shift 2 ;;
+        --proc-ignore)    PROC_IGNORE="$2"; shift 2 ;;
         -h|--help)        usage; exit 0 ;;
         -V|--version)     echo "$SCRIPT_VERSION"; exit 0 ;;
         -*)               echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -345,6 +355,39 @@ is_self() {
     [[ "$ANCESTORS" == *" $pid "* ]] && return 0
     cmd=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | sed 's/ $//')
     [[ -n "$SELF_CMDLINE" && "$cmd" == "$SELF_CMDLINE" ]]
+}
+
+# is_ignored_proc <pid> <args>: a process on the ignore list (--proc-ignore,
+# default: Salt) - "salt '*' cmd.run 'ps aux | grep php'" on the master,
+# salt-call, the script of a cmd.script (/tmp/__salt.tmp...) and every
+# command a Salt job runs (a parent is salt-minion / salt-call). Used only
+# for matches in the arguments: a search for salt itself still finds
+# salt-minion by its name.
+ignored_words() {
+    local -a w pats
+    local x pat
+    read -ra pats <<<"$PROC_IGNORE"
+    [[ ${#pats[@]} -eq 0 ]] && return 1
+    read -ra w <<<"$1"                   # no globbing: args can hold '*'
+    for x in "${w[@]}"; do
+        for pat in "${pats[@]}"; do
+            # shellcheck disable=SC2053      # pat is a glob pattern
+            [[ "$x" == $pat || "${x##*/}" == $pat ]] && return 0
+        done
+    done
+    return 1
+}
+is_ignored_proc() {
+    local p="$1" n=0
+    [[ -z "${PROC_IGNORE// /}" ]] && return 1
+    ignored_words "$2" && return 0
+    while [[ $n -lt 8 ]]; do              # parents: a Salt job's shell, sudo, timeout ...
+        p=$(awk '/^PPid:/ {print $2}' "$PROC_DIR/$p/status" 2>/dev/null)
+        [[ -z "$p" || "$p" -le 1 ]] && return 1
+        ignored_words "$(tr '\0' ' ' 2>/dev/null < "$PROC_DIR/$p/cmdline")" && return 0
+        n=$((n + 1))
+    done
+    return 1
 }
 
 # ----------------------------------------------------------------------------
@@ -611,6 +654,7 @@ check_processes() {
             # pkgscope itself: the salt call on the master (cmd.script
             # .../pkgscope-check.sh <name>) and the console UI - no find
             [[ "$args" == *pkgscope-check* || "$args" == *pkgscope.py* ]] && continue
+            is_ignored_proc "$pid" "$args" && continue
             hit=process_args
         fi
         [[ -z "$hit" ]] && continue

@@ -57,6 +57,10 @@ DEFAULTS = {
     "scan_containers": True,                # docker/podman/nerdctl (False = --no-containers)
     "container_exec": True,                 # look into running containers (False = --no-exec)
     "rootless": True,                       # rootless containers of the users (False = --no-rootless)
+    # deep search: processes whose name is only in their arguments are not
+    # reported when a word of their command line or of a parent's matches
+    # (space-separated patterns; default: Salt commands and the jobs they run)
+    "process_ignore": "salt salt-* *__salt.tmp* salt://*",
     "bin_version": True,                    # deep search: call found programs with --version
     "image_layers": True,                   # deep search: search image layers on disk
     "include_remote": False,                # deep search: also search NFS/CIFS/sshfs mounts (--include-remote)

@@ -2595,6 +2595,7 @@ class App(object):
         ("head", None, "", None),
         ("head", None, "Deep search (F6/F7) - files and programs on the hosts", None),
         ("flag", "bin_version", "Call found programs with --version (root-owned, not in /home, /tmp)", None),
+        ("value", "process_ignore", "Processes: skip argument matches of these commands and their children (patterns)", "str"),
         ("flag", "image_layers", "Search image layers on disk", None),
         ("flag", "file_search", "File search (find)", None),
         ("flag", "deep_search", "Whole file system / (slow; the paths below are then ignored)", None),

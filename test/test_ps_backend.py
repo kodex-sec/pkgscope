@@ -51,6 +51,20 @@ class ScriptVersion(unittest.TestCase):
         self.assertTrue(B.version_tuple(B.local_script_version(cfg)) >= (1, 7, 1))
 
 
+class ScriptArgs(unittest.TestCase):
+    def test_process_ignore(self):
+        import ps_config
+        cfg = ps_config.load()
+        cfg["process_ignore"] = ps_config.DEFAULTS["process_ignore"]
+        self.assertNotIn("--proc-ignore", B.script_args(cfg, "php"))   # default: old scripts keep working
+        cfg["process_ignore"] = "salt salt-* ansible*"
+        a = B.script_args(cfg, "php")
+        self.assertEqual(a[a.index("--proc-ignore") + 1], "salt salt-* ansible*")
+        cfg["process_ignore"] = ""
+        a = B.script_args(cfg, "php")
+        self.assertEqual(a[a.index("--proc-ignore") + 1], "")
+
+
 class KeepPrevious(unittest.TestCase):
     def setUp(self):
         import tempfile
