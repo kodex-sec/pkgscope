@@ -137,6 +137,14 @@ DEFAULTS = {
         "opensuse-leap":       ["openSUSE:Leap {version}"],
         "opensuse-tumbleweed": ["openSUSE:Tumbleweed"],
         "alpine":              ["Alpine:v{major}.{minor}"],
+        # Wolfi: rolling (VERSION_ID is a date), one ecosystem; Chainguard
+        # images are built from Wolfi packages
+        "wolfi":               ["Wolfi"],
+        "chainguard":          ["Chainguard", "Wolfi"],
+        # Azure Linux 3 (AKS nodes, ID azurelinux); CBL-Mariner 2 is its
+        # former name (ID mariner) - OSV has both as "Azure Linux:<major>"
+        "azurelinux":          ["Azure Linux:{major}"],
+        "mariner":             ["Azure Linux:{major}"],
     },
 
     # --- Component -> CPE (vendor:product) for NVD -------------------------

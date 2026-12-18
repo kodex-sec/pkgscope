@@ -25,6 +25,34 @@ REC = {
 }
 
 
+class Ecosystems(unittest.TestCase):
+    def test_mapping(self):
+        cfg = {"ecosystems": copy.deepcopy(ps_config.DEFAULTS["ecosystems"])}
+        e = V.ecosystems_for
+        self.assertEqual(e("wolfi", "20230201", "", cfg), ["Wolfi"])
+        self.assertEqual(e("wolfi", "", "", cfg), ["Wolfi"])                # rolling, no VERSION_ID
+        self.assertEqual(e("chainguard", "20230214", "", cfg), ["Chainguard", "Wolfi"])
+        self.assertEqual(e("azurelinux", "3.0", "", cfg), ["Azure Linux:3"])
+        self.assertEqual(e("mariner", "2.0", "", cfg), ["Azure Linux:2"])
+        # unchanged: a version is still needed where the ecosystem has one
+        self.assertEqual(e("debian", "12", "", cfg), ["Debian:12"])
+        self.assertEqual(e("debian", "", "", cfg), [])
+        self.assertEqual(e("ubuntu", "", "debian", cfg), [])
+        self.assertEqual(e("ubuntu", "24.04", "debian", cfg), ["Ubuntu:24.04:LTS"])
+
+    def test_derivative_with_own_version(self):
+        """ID_LIKE with a version of its own: not checked (OSV answers a
+        made-up ecosystem with no CVEs - a clean host by mistake)."""
+        cfg = {"ecosystems": copy.deepcopy(ps_config.DEFAULTS["ecosystems"])}
+        e = V.ecosystems_for
+        self.assertEqual(e("amzn", "2023", "centos rhel fedora", cfg), [])
+        self.assertEqual(e("linuxmint", "21.3", "ubuntu debian", cfg), [])
+        self.assertEqual(e("kali", "2024.4", "debian", cfg), [])
+        self.assertEqual(e("pop", "22.04", "ubuntu debian", cfg), ["Ubuntu:22.04:LTS"])
+        self.assertEqual(e("raspbian", "12", "debian", cfg), ["Debian:12"])
+        self.assertEqual(e("eurolinux", "9.4", "rhel fedora centos", cfg)[0], "Red Hat:enterprise_linux:9::baseos")
+
+
 class Kev(unittest.TestCase):
     RAW = {"catalogVersion": "2026.12.16", "dateReleased": "2026-12-16T12:00:00Z", "vulnerabilities": [
         {"cveID": "CVE-2026-1", "dateAdded": "2026-12-09", "knownRansomwareCampaignUse": "Known",

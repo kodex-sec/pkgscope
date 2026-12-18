@@ -28,8 +28,8 @@ Try it without servers: `./pkgscope/pkgscope.py --demo` (see [Quick start](#quic
   `*ssl*`, `httpd,apache2`) is instant and needs no new scan. Results are kept on disk and
   loaded at the next start.
 - **CVE matching per distribution** via [OSV.dev](https://osv.dev):
-  Red Hat, Rocky, Alma, Debian, Ubuntu, SUSE/openSUSE, Alpine - with the
-  update that fixes all CVEs of a package. Optionally
+  Red Hat, Rocky, Alma, Debian, Ubuntu, SUSE/openSUSE, Alpine, Wolfi/
+  Chainguard, Azure Linux - with the update that fixes all CVEs of a package. Optionally
   [NVD](https://nvd.nist.gov) for software that is not a package.
 - **Containers** - running Docker/Podman/nerdctl containers, rootless ones
   too, with image and container OS; images without a shell are read via

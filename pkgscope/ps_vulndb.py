@@ -128,11 +128,23 @@ def vcmp(a, b):
 # Distribution -> OSV ecosystem
 # ---------------------------------------------------------------------------
 
+def _like_version_ok(used, v):
+    """Is v a version of the distribution 'used' (reached via ID_LIKE)?"""
+    major = v.split(".")[0]
+    if used == "ubuntu":
+        return bool(re.match(r"^\d\d\.(04|10)$", v))
+    if used == "debian":
+        return major.isdigit() and int(major) < 40
+    if used in ("rhel", "centos", "fedora", "rocky", "almalinux"):
+        return major.isdigit() and 6 <= int(major) < 40
+    if used in ("suse", "sles", "opensuse", "opensuse-leap"):
+        return major.isdigit() and int(major) < 40
+    return True
+
+
 def ecosystems_for(os_id, version_id, os_like, cfg):
     eco = cfg["ecosystems"]
-    if not version_id:
-        return []
-    v = str(version_id)
+    v = str(version_id or "")
     parts = v.split(".")
     major = parts[0]
     minor = parts[1] if len(parts) > 1 else "0"
@@ -149,6 +161,12 @@ def ecosystems_for(os_id, version_id, os_like, cfg):
             break
     if not tmpl:
         return []
+    if used != (os_id or "").lower() and not _like_version_ok(used, v):
+        # a derivative found by ID_LIKE with a version of its own (Amazon
+        # Linux 2023 -> "RHEL 2023", Mint 21.3 -> "Ubuntu 21.3", Kali 2024.4
+        # -> "Debian 2024"): OSV answers such an ecosystem with no CVEs at
+        # all, which looked like a clean host - "not checked" is the truth
+        return []
 
     sp = " SP%s" % minor if minor not in ("", "0") else ""
     ubuntu = ""
@@ -157,6 +175,8 @@ def ecosystems_for(os_id, version_id, os_like, cfg):
         ubuntu = "Ubuntu:%s:LTS" % v if lts else "Ubuntu:%s" % v
     out = []
     for t in tmpl:
+        if not v and "{" in t:
+            continue        # no VERSION_ID: only ecosystems without a version (Wolfi)
         expanded = [t]
         if "{minor_range}" in t:
             n = int(minor) if minor.isdigit() else 0

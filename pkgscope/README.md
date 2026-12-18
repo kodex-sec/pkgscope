@@ -516,6 +516,19 @@ Ecosystems queried per distribution (configurable):
 | Ubuntu | `Ubuntu:<version>:LTS` or `Ubuntu:<version>` (source packages) |
 | SLES | `SUSE:Linux Enterprise Server …` plus modules (Basesystem, Web and Scripting, Python 3, …) |
 | openSUSE | `openSUSE:Leap <version>`, `openSUSE:Tumbleweed` |
+| Alpine | `Alpine:v<major>.<minor>` |
+| Wolfi / Chainguard images | `Wolfi`, Chainguard also `Chainguard` (rolling: no version) |
+| Azure Linux 3 / CBL-Mariner 2 | `Azure Linux:<major>` |
+
+Not covered by OSV (packages are listed, CVEs not checked - the Notes tab
+says so): Fedora, Amazon Linux, Photon OS, and derivatives with a version
+of their own (Linux Mint, Kali): `ID_LIKE` would turn them into a release
+of Ubuntu, Debian or RHEL that does not exist, and OSV answers that with
+no CVEs at all. Derivatives with the parent's version (Pop!_OS 22.04,
+Raspbian 12, EuroLinux 9) are checked as the parent. Oracle Linux is checked
+against the RHEL data (same package versions; its own UEK kernel is
+missing). Arch, Gentoo, NixOS and other distributions without rpm, dpkg
+or apk are found by the deep search only.
 
 Both the binary and the source package name are queried, e.g. `python3`
 and `python3.12`.
