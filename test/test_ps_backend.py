@@ -35,6 +35,58 @@ class ParseReturn(unittest.TestCase):
 
 
 
+class ScriptVersion(unittest.TestCase):
+    def test_kept_and_compared(self):
+        ret = {"stdout": json.dumps({"status": "FOUND", "script_version": "1.6.0", "findings": []}), "retcode": 0}
+        self.assertEqual(B.parse_return("k3s", ret)["script_version"], "1.6.0")
+        rows = {"k3s": {"script_version": "1.6.0"}, "web": {"script_version": "1.7.1"},
+                "new": {"script_version": "1.10.0"}, "old-save": {}, "bad": {"error": "x"}}
+        self.assertEqual(B.old_scripts(rows, "1.7.1"), [("k3s", "1.6.0")])
+        self.assertIn("1 host ran check script 1.6.0 (1.7.1 is current", B.old_scripts_text(rows, "1.7.1"))
+        self.assertEqual(B.old_scripts_text(rows, ""), "")
+
+    def test_local_script(self):
+        cfg = {"local_script": os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "salt", "pkgscope",
+                                            "pkgscope-check.sh")}
+        self.assertTrue(B.version_tuple(B.local_script_version(cfg)) >= (1, 7, 1))
+
+
+class KeepPrevious(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.cfg = {"results_dir": self.tmp}
+        # only the temp dir: never the user's results in ~/.cache
+        self._dirs = B.results_dirs
+        B.results_dirs = lambda cfg: [self.tmp]
+
+    def tearDown(self):
+        import shutil
+        B.results_dirs = self._dirs
+        shutil.rmtree(self.tmp)
+
+    def save(self, hosts, rescan=None):
+        class R(object):
+            component, target = "*", "*"
+        run = R()
+        run.rescan = rescan
+        run.snapshot = lambda: {h: {"minion": h} for h in hosts}
+        return B.save_results(self.cfg, run, {})
+
+    def test_prev(self):
+        self.assertIsNone(B.load_results(self.cfg, "*", "*", prev=True))
+        path = self.save(["a"])
+        self.assertFalse(os.path.exists(path + B.PREV))          # nothing to keep yet
+        self.save(["a", "b"])
+        self.assertEqual(sorted(B.load_results(self.cfg, "*", "*", prev=True)["rows"]), ["a"])
+        self.assertEqual(sorted(B.load_results(self.cfg, "*", "*")["rows"]), ["a", "b"])
+        self.assertEqual(os.stat(path + B.PREV).st_mode & 0o777, 0o600)
+        self.save(["a", "b", "c"], rescan="c")                     # one host: .prev stays
+        self.assertEqual(sorted(B.load_results(self.cfg, "*", "*", prev=True)["rows"]), ["a"])
+        self.assertTrue(B.result_info(self.cfg, "*", "*", prev=True))
+        self.assertFalse([f for f in os.listdir(self.tmp) if f.endswith(".tmp")])
+
+
 class OsName(unittest.TestCase):
     def test_version_added_when_missing(self):
         res = dict(RES, os="Red Hat Enterprise Linux", os_version_id="7.9")

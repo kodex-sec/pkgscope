@@ -152,6 +152,8 @@ Search
                   saved result
   Esc  or x       cancel the running scan (finished hosts keep their results)
   l               load the saved full scan of the target (or deep search)
+  L               load the full scan before it (kept when R saves a new one:
+                  a scan that went wrong does not lose the last good one)
 
 View
   Arrow keys      select host or entry, PgUp/PgDn scrolls
@@ -1036,9 +1038,10 @@ class App(object):
         else:
             self.message("All packages (full scan%s) - p: search a package in it, R/F5: new full scan, r: rescan host" % when)
 
-    def load_saved(self, comp=None):
+    def load_saved(self, comp=None, prev=False):
         """Load a saved result: the full scan of the target, else (key l) the
-        deep search result of the component."""
+        deep search result of the component. prev (key L): the full scan
+        before the last one."""
         tgt = self.target.text.strip() or "*"
         if comp is None:
             comp = "*"
@@ -1048,19 +1051,24 @@ class App(object):
                     comp = text
             except Exception:
                 pass
-        info = ps_backend.result_info(self.cfg, comp, tgt)
+        info = ps_backend.result_info(self.cfg, comp, tgt, prev)
         if info and info["size"] > 2 * 1024 * 1024:
             # tens of MB take seconds - say so before the screen stands still
-            self.busy("Loading the saved %s of '%s' (%.0f MB, from %s) ..." % (
+            self.busy("Loading the %s %s of '%s' (%.0f MB, from %s) ..." % (
+                "previous" if prev else "saved",
                 "full scan" if comp == "*" else "deep search for '%s'" % comp, tgt, info["size"] / 1048576.0,
                 time.strftime("%Y-%m-%d %H:%M", time.localtime(info["mtime"]))))
         try:
-            d = ps_backend.load_results(self.cfg, comp, tgt)
+            d = ps_backend.load_results(self.cfg, comp, tgt, prev)
         except Exception as e:
-            self.message("Loading failed: %s" % e, True)
+            hint = "" if prev or comp != "*" or not ps_backend.result_info(self.cfg, comp, tgt, True) else \
+                " - L loads the full scan before it"
+            self.message("Loading failed: %s%s" % (str(e)[:200], hint), True)
             return
         if not d:
-            self.message("No saved result for '%s' / '%s'" % (comp, tgt), True)
+            self.message("No %s for '%s' / '%s'" % (
+                "previous full scan (kept from the second full scan on)" if prev else "saved result",
+                comp, tgt), True)
             return
         if self.run and self.run.state in ("starting", "running"):
             self.run.cancel()
@@ -1070,8 +1078,16 @@ class App(object):
         self.checker.load(d.get("cve") or {})
         self.sel = self.top = self.dsel = self.dtop = 0
         self.focus = "table"
-        if comp == "*":
+        if comp == "*" and prev:
+            n = len(d.get("rows") or {})
+            self.message("Previous full scan from %s loaded (%d host%s) - l: the latest one, R/F5: new full scan"
+                         % (time.strftime("%Y-%m-%d %H:%M", time.localtime(d.get("saved", 0))), n,
+                            "" if n == 1 else "s"))
+        elif comp == "*":
             self.view_message()
+            old = ps_backend.old_scripts_text(d.get("rows"), ps_backend.local_script_version(self.cfg))
+            if old:
+                self.message(old, True)
         else:
             self.message("Saved deep search for '%s' from %s loaded (%d hosts) - R/F5: search again"
                          % (comp, time.strftime("%Y-%m-%d %H:%M", time.localtime(d.get("saved", 0))), len(d.get("rows", {}))))
@@ -1148,10 +1164,15 @@ class App(object):
         if run.state != "done":
             self.message(self.run_summary(run), True)
             return
+        old = ps_backend.old_scripts_text(run.snapshot(), ps_backend.local_script_version(self.cfg))
+        self.save_error = None
         try:
             path = ps_backend.save_results(self.cfg, run, self.checker.export())
-            self.message("%s - result saved: %s" % (self.run_summary(run), ps_config.short_path(path)))
+            # red when hosts ran an old check script: easy to miss otherwise
+            self.message("%s - result saved: %s%s" % (self.run_summary(run), ps_config.short_path(path),
+                                                       (" - " + old) if old else ""), bool(old))
         except Exception as e:
+            self.save_error = e
             self.message("%s - saving failed: %s" % (self.run_summary(run), e), True)
 
     def export_csv(self, path):
@@ -1277,6 +1298,9 @@ class App(object):
              "Config:         %s" % (", ".join(ps_config.short_path(f) for f in cfg.get("_loaded_from") or [])
                                   or "defaults only"),
              "Results:        %s" % ps_config.short_path(ps_backend.results_dirs(cfg)[0]),
+             "Check script:   %s %s%s" % (
+                 ps_backend.local_script_version(cfg) or "?", ps_config.short_path(cfg.get("local_script", "")),
+                 ("  (Salt: %s)" % cfg.get("script_src")) if self.backend.name.startswith("salt") else ""),
              "Exploited CVEs: %s" % ((
                  "CISA KEV catalog %s of %s, %d CVEs (from %s)" % (
                      ps_vulndb.KEV_STATE["catalog"], ps_vulndb.KEV_STATE["released"], ps_vulndb.KEV_STATE["count"],
@@ -1299,6 +1323,10 @@ class App(object):
             L += ["Last command:", "  " + (self.run.cmdline or "(not started yet)"), ""]
             if self.run.stderr.strip():
                 L += ["stderr:"] + ["  " + x for x in self.run.stderr.strip().split("\n")[-30:]]
+        old_s = ps_backend.old_scripts(self.rows(), ps_backend.local_script_version(cfg))
+        if old_s:
+            L += ["", "Hosts with an older check script (copy it to the Salt file server, then R):"] + \
+                 ["  %-30s %s" % (m, v) for m, v in old_s]
         if self.checker.osv.bad_ecos:
             L += ["", "Ecosystems not recognized by OSV:"] + ["  " + e for e in sorted(self.checker.osv.bad_ecos)]
         self.show_popup("Info", L)
@@ -2446,6 +2474,14 @@ class App(object):
         else:
             if r.get("error"):
                 L.append(("Error: %s" % r["error"], A["err"], None))
+            sv, cur = r.get("script_version"), ps_backend.local_script_version(self.cfg)
+            if sv:
+                if ps_backend.old_scripts({r["minion"]: r}, cur):
+                    L.append(("Check script %s on this host - %s is current: copy pkgscope-check.sh to the Salt "
+                              "file server (%s) and rescan (r)" % (sv, cur, self.cfg.get("script_src")),
+                              A["err"], None))
+                else:
+                    L.append(("- Check script: %s" % sv, A["dim"], None))
             for n in r.get("notes") or []:
                 L.append(("- " + n, 0, None))
             res = self.checker.get(r["minion"]) or {}
@@ -3416,6 +3452,8 @@ class App(object):
             self.ask_delete_deep()
         elif k == "l":
             self.load_saved()
+        elif k == "L":
+            self.load_saved(comp="*", prev=True)
         elif k in ("c", "C"):
             self.ask_recheck_cves(clear_cache=(k == "C"))
         elif k in ("d", "s", "v", "o"):

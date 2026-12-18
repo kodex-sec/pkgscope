@@ -93,13 +93,72 @@ def _parse_return(minion, ret):
         row["error"] = ("retcode=%s %s" % (ret.get("retcode"), err[:300])).strip()
         return row
     for k in ("status", "os", "os_id", "os_version_id", "os_like", "kernel", "versions",
-              "findings", "notes", "counts", "distro_packages", "containers"):
+              "findings", "notes", "counts", "distro_packages", "containers", "script_version"):
         if k in res:
             row[k] = res[k]
     row["os"] = os_name(row.get("os"), row.get("os_version_id"))
     if res.get("host"):
         row["host"] = res["host"]
     return row
+
+
+def version_tuple(v):
+    """'1.7.1' -> (1, 7, 1); None if it is no version."""
+    m = re.match(r"^\s*(\d+(?:\.\d+)*)", v or "")
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
+
+_SCRIPT_VER = {}
+
+
+def local_script_version(cfg):
+    """SCRIPT_VERSION of the check script next to pkgscope (the one ssh and
+    local runs send, and the one to copy to the Salt file server)."""
+    path = cfg.get("local_script") or ""
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        return ""
+    if _SCRIPT_VER.get(path, (None,))[0] != mt:
+        v = ""
+        try:
+            with open(path, errors="replace") as fh:
+                for line in fh:
+                    m = re.match(r'^SCRIPT_VERSION="([^"]+)"', line)
+                    if m:
+                        v = m.group(1)
+                        break
+        except OSError:
+            pass
+        _SCRIPT_VER[path] = (mt, v)
+    return _SCRIPT_VER[path][1]
+
+
+def old_scripts(rows, expected):
+    """Hosts whose check script is older than expected: [(host, version)].
+    Hosts without a version (results saved before it was kept, failed
+    hosts) are not listed."""
+    want = version_tuple(expected)
+    if not want:
+        return []
+    out = []
+    for m, r in (rows or {}).items():
+        v = (r or {}).get("script_version")
+        t = version_tuple(v)
+        if t and t < want:
+            out.append((m, v))
+    return sorted(out)
+
+
+def old_scripts_text(rows, expected, limit=5):
+    """'3 hosts ran check script 1.6.0 (1.7.1 is current): web01, ...' or ''."""
+    old = old_scripts(rows, expected)
+    if not old:
+        return ""
+    vers = sorted({v for _, v in old}, key=lambda x: version_tuple(x) or ())
+    names = ", ".join(m for m, _ in old[:limit]) + (" ..." if len(old) > limit else "")
+    return "%d host%s ran check script %s (%s is current - copy it to the Salt file server, then R): %s" % (
+        len(old), "" if len(old) == 1 else "s", "/".join(vers), expected, names)
 
 
 class Run(object):
@@ -1002,15 +1061,54 @@ def _unpack_cve(cve, texts):
     return cve
 
 
-def _write_private(path, data):
+PREV = ".prev"      # the result before the last scan: results/<name>.json.prev
+
+
+def _fsync_dir(d):
+    try:
+        fd = os.open(d or ".", os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _write_private(path, data, keep_prev=False):
     """Write JSON readable only by the owner (results hold the software
-    inventory of the hosts)."""
+    inventory of the hosts). Written to a temp file, synced and renamed: a
+    crash or power loss leaves the old file or the new one, never half of
+    it. keep_prev: the file it replaces stays as <path>.prev (a new scan
+    that went wrong - Salt master down, many hosts failed - does not lose
+    the last good one)."""
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:
         json.dump(data, fh, separators=(",", ":"))
+        fh.flush()
+        os.fsync(fh.fileno())
     os.chmod(tmp, 0o600)
-    os.rename(tmp, path)
+    if keep_prev and os.path.isfile(path):
+        prev, ptmp = path + PREV, path + PREV + ".tmp"
+        try:
+            # a hard link: no copy of tens of MB, and the current file stays
+            # in place until the new one replaces it
+            if os.path.lexists(ptmp):
+                os.remove(ptmp)
+            os.link(path, ptmp)
+            os.replace(ptmp, prev)
+        except OSError:
+            try:
+                shutil.copyfile(path, ptmp)
+                os.chmod(ptmp, 0o600)
+                os.replace(ptmp, prev)
+            except OSError as e:
+                log.warning("previous result not kept (%s): %s", prev, e)
+    os.replace(tmp, path)
+    _fsync_dir(os.path.dirname(path))
 
 
 DEEP_FILE = "deep-searches.json"
@@ -1040,7 +1138,7 @@ def load_deep(cfg):
     return {}
 
 
-def save_data(cfg, component, target, rows, cve_results, saved=None):
+def save_data(cfg, component, target, rows, cve_results, saved=None, keep_prev=False):
     """Write a result; it stays until the next scan of the same component and
     target replaces it. -> path"""
     log.info("saving %s / %s: %d hosts, memory %s", component, target, len(rows), mem_text())
@@ -1059,7 +1157,7 @@ def save_data(cfg, component, target, rows, cve_results, saved=None):
                 os.chmod(d, 0o700)          # only the owner may list the results
             except OSError:
                 pass
-            _write_private(path, data)
+            _write_private(path, data, keep_prev)
         except (OSError, IOError) as e:
             err = err or e
             continue
@@ -1076,14 +1174,17 @@ def save_data(cfg, component, target, rows, cve_results, saved=None):
 
 
 def save_results(cfg, run, cve_results):
-    return save_data(cfg, run.component, run.target, run.snapshot(), cve_results)
+    # a new full scan: the one it replaces is kept as .prev (key L loads it);
+    # not for the rescan of one host - it would push out the last full scan
+    return save_data(cfg, run.component, run.target, run.snapshot(), cve_results,
+                     keep_prev=not getattr(run, "rescan", None))
 
 
-def result_info(cfg, component, target):
+def result_info(cfg, component, target, prev=False):
     """Saved result without reading it: -> {"path", "size", "mtime"} or None.
     (A full scan of many hosts is tens of MB - reading it only to see
-    whether it exists doubled the start time.)"""
-    path = _result_path(cfg, component, target)
+    whether it exists doubled the start time.) prev: the one before it."""
+    path = _result_path(cfg, component, target) + (PREV if prev else "")
     try:
         st = os.stat(path)
     except OSError:
@@ -1091,8 +1192,9 @@ def result_info(cfg, component, target):
     return {"path": path, "size": st.st_size, "mtime": st.st_mtime}
 
 
-def load_results(cfg, component, target):
-    path = _result_path(cfg, component, target)
+def load_results(cfg, component, target, prev=False):
+    """The saved result (prev: the one before the last scan) or None."""
+    path = _result_path(cfg, component, target) + (PREV if prev else "")
     if not os.path.isfile(path):
         return None
     t0 = time.time()

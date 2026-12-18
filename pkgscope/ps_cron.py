@@ -136,10 +136,13 @@ def _scan(v, target, csv_dir):
         time.sleep(1)
 
     say(v.msg or v.run_summary(run_))
-    if run_.state == "error" or v.msg_err:
+    if run_.state != "done" or getattr(v, "save_error", None):
         return 1
     say(cve_summary(v))
     rows = run_.snapshot()
+    old = ps_backend.old_scripts_text(rows, ps_backend.local_script_version(v.cfg), limit=30)
+    if old:
+        say("WARNING: " + old)
     bad = sorted(m for m, r in rows.items() if r.get("error") or r.get("stale"))
     if bad:
         say("%d of %d hosts not scanned (unreachable or failed%s): %s" % (

@@ -65,7 +65,11 @@ name: the one for `ghostscript` for `ghostscrip*`, `ghostscrip` and
   usually as root.
 - `pkgscope-check.sh` in the Salt file server at
   `salt://pkgscope/pkgscope-check.sh`
-  (`cp -r salt/pkgscope /srv/salt/`).
+  (`cp -r salt/pkgscope /srv/salt/`). Copy it there again after every
+  update: ssh and local runs send the script next to pkgscope, Salt runs
+  the copy in the file server. After a scan pkgscope compares the version
+  each host ran with the one next to it and names hosts with an older one
+  (message line in red, Notes tab, `i`, cron output).
 - Python 3.6 or newer, standard library only. The system Python
   (RHEL/Rocky 8: 3.6) or Salt's Python (`/opt/saltstack/salt/bin/python3`)
   is enough.
@@ -446,6 +450,7 @@ The UI says "host" for both backends; with Salt a host is a minion.
 | `R` / `F5` | new full scan of the target (replaces the saved result) |
 | `S` | settings page, saved in `~/.config/pkgscope/config.json` - **Connection**: salt, ssh, local or fake, hosts file, Salt command, check script in the Salt file server, ssh command with options (chosen at the first start, changed here); **Containers**: check containers, look into them (exec), rootless containers of the users; **Deep search**: call found programs with `--version`, search image layers, file search on/off, whole file system, which directories (defaults can be switched off, own paths added), network file systems (NFS, CIFS, sshfs) on/off; **Limits**: timeout per host, per command, of the file search, ssh hosts in parallel, Salt batch size; **Display**: severity, vulnerable only, sort order, sort order of the CVE tab, target at start, how long messages stay above the key list (default 5 s) - applied at once; **CVE check**: automatically after a scan on/off; **CVE sources**: OSV on/off, OSV API URL, NVD on/off, NVD API URL, NVD API key, proxy, timeout per query, cache hours (from the next start; the URLs are the only internet addresses pkgscope contacts); **Storage**: scan results and CVE cache directories. Options given on the command line (`--backend`, `--no-cve` ...) apply to that run only and are not saved from this page. Space/Enter changes a line, `s` saves, `r` resets everything to the defaults |
 | `l` | load the saved result for component and target |
+| `L` | load the full scan before it: `R` keeps the result it replaces as `.prev` - a scan that went wrong (Salt master overloaded, many hosts failed) does not lose the last good one. A CVE check of it saves it as the current result |
 | `r` | rescan only the selected host; the other hosts keep their results, the result file is updated |
 | `Esc` / `x` | cancel the running scan or rescan: the scan processes and everything they started are stopped, hosts already finished keep their results (a cancelled rescan keeps the previous result). Without a running scan, `Esc` leaves an input field or returns to the host table |
 | `i` | info: Salt command, stderr, configuration |
@@ -457,7 +462,10 @@ in the program directory, one file per component and target (e.g.
 `results/ALL-PACKAGES___~df58248c.json`; targets with `*`, `?`, `,` get a
 short hash so that `pod*` and `pod?` never share a file). They are never
 deleted automatically; the next scan of the same component and target
-replaces the file. At start and with Enter, pkgscope loads such a result
+replaces the file and keeps the one before as `<file>.prev` (one step back,
+key `L`; not for the rescan `r` of a single host). Files are written to a
+temp file, synced to disk and renamed, so a crash or power loss leaves the
+old or the new file, never half of one. At start and with Enter, pkgscope loads such a result
 instead of scanning again - `R` or `F5` (or `--rescan` on the command line)
 starts a new scan. Another directory can be set with `results_dir` in the
 configuration; if the program directory is not writable,
