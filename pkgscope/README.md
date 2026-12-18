@@ -230,7 +230,8 @@ search. Quote patterns in the shell (`'*'`, `'php*'`).
   `*_VERSION` variable (check script 1.6.0+): the Pkg search `php` lists
   the container (`container app (php 8.2.27)`), the tab shows a column
   SOFTWARE (ENV). Its CVEs are checked by the deep search (`F6`, NVD).
-  Kubernetes pods (containerd, CRI-O, K3s; check script 1.7.0+) are in
+  Kubernetes pods (containerd, CRI-O, K3s; check script 1.7.0+, on K3s
+  1.7.1+) are in
   the same tab, as `k8s:<namespace>/<pod>/<container>`: the check script
   reads their packages on the node (scan the nodes as hosts, as root).
   The Pkg search also finds them by namespace or pod name, and by the

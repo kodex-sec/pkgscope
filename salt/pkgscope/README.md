@@ -57,7 +57,8 @@ database - `PHP_VERSION=8.2.27` is how the full scan finds it. Containers
 without any package database (scratch images, self-built software) get a
 note with their main process.
 
-**Kubernetes** (1.7.0 and later): on a node with `crictl` - containerd,
+**Kubernetes** (1.7.0 and later; on K3s 1.7.1 - 1.7.0 read the node's
+packages for every pod): on a node with `crictl` - containerd,
 CRI-O, and K3s (`k3s crictl`, also with K3s's own socket
 `/run/k3s/containerd/containerd.sock`) - the running containers are
 listed with `crictl ps` and `crictl inspect` (namespace, pod, container,
@@ -168,6 +169,9 @@ See `pkgscope-check.sh --help`. Most important:
   Quadlets are searched in /etc /opt /srv /var/www /app /apps /usr/local (6 levels) and
   in the home directories of root and the users (4 levels).
 - `--deep` – whole file system; NFS/CIFS are skipped without `--include-remote`
+- `--max N` – lines per category in the text output (default 50; the rest is cut off with
+  "... and N more"). For `'*'` on a host with containers or pods use `--max 100000` or `-o json`
+  (the pkgscope UI reads JSON, which has no limit)
 - `--progress` – report the current step on stderr as `@@phase <text>` (used by the pkgscope UI over ssh and locally)
 
 ## Notes / limitations
