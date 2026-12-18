@@ -219,6 +219,11 @@ What runs on the hosts
     <engine> cp <id>:<package db> -          fallback without shell/tool
                                              (rpm db read with rpm --dbpath)
     <engine> inspect                         main process, *_VERSION env
+    crictl ps, crictl inspect                Kubernetes (containerd, CRI-O,
+      (K3s: k3s crictl)                      K3s): the running pods
+    /proc/<pid>/root of a pod                its package database, read on
+                                             the node - nothing runs in the
+                                             pod
   Single component (e.g. python3), additionally:
     find, stat                               files in the default paths
                                              (--deep: whole file system)
@@ -230,7 +235,7 @@ What runs on the hosts
                                              Quadlets
     <engine> ps -a / inspect / images /      containers, images and their
       image inspect / exec, find in layers   layers on disk
-    crictl ps -a / images                    Kubernetes (names only)
+    crictl ps -a / images                    Kubernetes (deep search: names)
   Writes only the temp script (and a temp dir for the cp fallback), both
   removed afterwards. Nothing is installed, changed or restarted.
   Switch off (config check_args): --no-version, --no-exec, --no-containers,

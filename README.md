@@ -34,6 +34,9 @@ Try it without servers: `./pkgscope/pkgscope.py --demo` (see [Quick start](#quic
 - **Containers** - running Docker/Podman/nerdctl containers, rootless ones
   too, with image and container OS; images without a shell are read via
   `cp`. Stopped containers are listed (not checked, nothing is started).
+- **Kubernetes** - the pods of each node (containerd, CRI-O, K3s) via
+  `crictl`: their package databases are read on the node, nothing runs in
+  the pods; listed as `k8s:<namespace>/<pod>/<container>`.
 - **Kernels** - with several kernels installed, the running one is marked
   and CVEs that only affect kernels that are not running are dimmed.
 - **CVE filter** - which hosts are affected by a CVE or advisory

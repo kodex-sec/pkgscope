@@ -31,7 +31,7 @@
 # (other users' rootless containers, /proc/*/maps, protected directories).
 # =============================================================================
 
-SCRIPT_VERSION="1.6.0"
+SCRIPT_VERSION="1.7.0"
 
 # ----------------------------------------------------------------------------
 # Defaults
@@ -889,14 +889,52 @@ ctr_cat() {
     timeout "$CMD_TIMEOUT" "$@" cp "$id:$path" - </dev/null 2>/dev/null | tar -xOf - 2>/dev/null
 }
 
+# Where ctr_pkgs_read reads from: PKG_SRC=cp (out of the container with
+# '<engine> cp': PKG_ID, PKG_CMD) or PKG_SRC=root (a container's file system
+# on this host, /proc/<pid>/root: PKG_ROOT)
+PKG_SRC=""; PKG_ID=""; PKG_ROOT=""; PKG_CMD=()
+
+# src_cat <path>: a file (or every file of a directory) of the container
+src_cat() {
+    if [[ $PKG_SRC == root ]]; then
+        if [[ -d "$PKG_ROOT$1" ]]; then
+            cat "$PKG_ROOT$1"/* 2>/dev/null
+        elif [[ -f "$PKG_ROOT$1" ]]; then
+            cat "$PKG_ROOT$1" 2>/dev/null
+        fi
+    else
+        ctr_cat "$PKG_ID" "$1" "${PKG_CMD[@]}"
+    fi
+}
+
+# src_copy_dir <path> <dir>: a directory of the container into <dir>
+src_copy_dir() {
+    if [[ $PKG_SRC == root ]]; then
+        [[ -d "$PKG_ROOT$1" ]] && cp -r "$PKG_ROOT$1" "$2/" 2>/dev/null
+    else
+        timeout "$CMD_TIMEOUT" "${PKG_CMD[@]}" cp "$PKG_ID:$1" - </dev/null 2>/dev/null | tar -xf - -C "$2" 2>/dev/null
+    fi
+}
+
 # ctr_pkgs_copy <id> <command...>: like EXEC_ALL_SCRIPT, but reads the package
 # database out of the container instead of running rpm/dpkg/apk inside it
 # (distroless/scratch images, images without sh, failing exec)
 ctr_pkgs_copy() {
-    local id="$1"; shift
+    PKG_SRC=cp; PKG_ID="$1"; shift; PKG_CMD=("$@")
+    ctr_pkgs_read
+}
+
+# ctr_pkgs_root <dir>: the same from a container's file system on this host
+# (/proc/<pid>/root of its main process) - nothing runs in the container
+ctr_pkgs_root() {
+    PKG_SRC=root; PKG_ROOT="$1"
+    ctr_pkgs_read
+}
+
+ctr_pkgs_read() {
     local f txt tmp
     for f in /usr/lib/os-release /etc/os-release; do
-        txt=$(ctr_cat "$id" "$f" "$@")
+        txt=$(src_cat "$f")
         if [[ -n "$txt" ]]; then
             ( ID=""; VERSION_ID=""
               eval "$(printf '%s\n' "$txt" | grep -E '^(ID|VERSION_ID)=[A-Za-z0-9._"'\''-]*$')"
@@ -906,7 +944,7 @@ ctr_pkgs_copy() {
     done
     # dpkg (status.d: distroless, one file per package, no Status field)
     for f in /var/lib/dpkg/status /var/lib/dpkg/status.d; do
-        ctr_cat "$id" "$f" "$@" | awk '
+        src_cat "$f" | awk '
             function flush() {
                 if (p != "" && v != "") { if (s == "") s = p; printf "pkg|dpkg|%s|%s|%s|%s\n", p, s, v, st }
                 p = v = s = st = ""
@@ -919,7 +957,7 @@ ctr_pkgs_copy() {
     done
     # apk (source = origin package)
     for f in /lib/apk/db/installed /usr/lib/apk/db/installed; do
-        ctr_cat "$id" "$f" "$@" | awk '
+        src_cat "$f" | awk '
             function flush() {
                 if (p != "" && v != "") printf "pkg|apk|%s|%s|%s|\n", p, (o != "" ? o : p), v
                 p = v = o = ""
@@ -934,7 +972,7 @@ ctr_pkgs_copy() {
     if have rpm; then
         tmp=$(mktemp -d 2>/dev/null) || return 0
         for f in /usr/lib/sysimage/rpm /var/lib/rpm; do
-            timeout "$CMD_TIMEOUT" "$@" cp "$id:$f" - </dev/null 2>/dev/null | tar -xf - -C "$tmp" 2>/dev/null
+            src_copy_dir "$f" "$tmp"
             if [[ -d "$tmp/rpm" ]] && ls "$tmp/rpm" | grep -qiE '^(rpmdb\.sqlite|Packages(\.db)?)$'; then
                 rpm -qa --dbpath "$tmp/rpm" \
                     --qf "pkg|rpm|%{NAME}|%{SOURCERPM}|%{EPOCH}:%{VERSION}-%{RELEASE}|\n" 2>/dev/null \
@@ -968,10 +1006,37 @@ ctr_env_versions() {
         | grep -E '^[A-Z][A-Z0-9_]*_VERSION=[^ ]+$' | head -n 8 | tr '\n' ' ' | sed 's/ $//'
 }
 
+# ctr_add_pkgs <location> <id> <image> <lines>: the os|/pkg| lines of a
+# container's package database -> findings; sets CTR_N (packages), CTR_OS,
+# CTR_OSVER
+ctr_add_pkgs() {
+    local loc="$1" id="$2" image="$3" kind f1 f2 f3 f4 f5 psrc pup
+    CTR_N=0; CTR_OS=""; CTR_OSVER=""
+    while IFS='|' read -r kind f1 f2 f3 f4 f5; do
+        case "$kind" in
+            os)  CTR_OS="$f1"; CTR_OSVER="$f2" ;;
+            pkg)
+                # f1=mgr f2=name f3=source f4=evr f5=dpkg status
+                [[ "$f1" == dpkg && -n "$f5" && "$f5" != ii* && "$f5" != hi* ]] && continue
+                psrc="$f3"
+                if [[ "$f1" == rpm ]]; then
+                    psrc=""
+                    [[ "$f3" =~ ^(.+)-[^-]+-[^-]+\.(src|nosrc)\.rpm$ ]] && psrc="${BASH_REMATCH[1]}"
+                fi
+                [[ -z "$psrc" && "$f1" != rpm ]] && psrc="$f2"
+                pup=${f4#*:}; pup=${pup%-*}
+                add_finding_raw container_exec "$loc" \
+                    "id=${id:0:12} image=$image os=$CTR_OS:$CTR_OSVER package: $f2" \
+                    "$pup" "$f4" "$f1|$f2|$psrc|$f4|$CTR_OS|$CTR_OSVER"
+                CTR_N=$((CTR_N + 1)) ;;
+        esac
+    done <<<"$4"
+}
+
 # '*' mode: package lists of all running containers of one engine
 engine_scan_all() {
     local label="$1"; shift
-    local id image names out rc how kind f1 f2 f3 f4 f5 c_os c_osver psrc pup n
+    local id image names out rc how c_os c_osver n
 
     engine_check "$label" "$@" || return
     # the list is read on fd 3: engine commands in the loop (podman exec ...)
@@ -990,26 +1055,8 @@ engine_scan_all() {
             out=$(ctr_pkgs_copy "$id" "$@")
             how="copy"
         fi
-        c_os=""; c_osver=""; n=0
-        while IFS='|' read -r kind f1 f2 f3 f4 f5; do
-            case "$kind" in
-                os)  c_os="$f1"; c_osver="$f2" ;;
-                pkg)
-                    # f1=mgr f2=name f3=source f4=evr f5=dpkg status
-                    [[ "$f1" == dpkg && -n "$f5" && "$f5" != ii* && "$f5" != hi* ]] && continue
-                    psrc="$f3"
-                    if [[ "$f1" == rpm ]]; then
-                        psrc=""
-                        [[ "$f3" =~ ^(.+)-[^-]+-[^-]+\.(src|nosrc)\.rpm$ ]] && psrc="${BASH_REMATCH[1]}"
-                    fi
-                    [[ -z "$psrc" && "$f1" != rpm ]] && psrc="$f2"
-                    pup=${f4#*:}; pup=${pup%-*}
-                    add_finding_raw container_exec "$label:$names" \
-                        "id=${id:0:12} image=$image os=$c_os:$c_osver package: $f2" \
-                        "$pup" "$f4" "$f1|$f2|$psrc|$f4|$c_os|$c_osver"
-                    n=$((n + 1)) ;;
-            esac
-        done <<<"$out"
+        ctr_add_pkgs "$label:$names" "$id" "$image" "$out"
+        c_os="$CTR_OS"; c_osver="$CTR_OSVER"; n=$CTR_N
         if [[ $n -eq 0 ]]; then
             if [[ $rc -ne 0 && -z "$c_os" ]]; then
                 note "$label:$names: no package list - exec failed (rc=$rc, no shell in the image?) and no package database found; $(ctr_what_runs "$id" "$@")"
@@ -1029,6 +1076,74 @@ engine_scan_all() {
         CTR_DONE[$id]=1
         CTR_LOC+=("$label:$names"); CTR_ID+=("${id:0:12}"); CTR_IMG+=("$image"); CTR_STATUS+=("$status"); CTR_ENV+=("")
     done 3< <(run "$@" ps -a --no-trunc --format '{{.ID}}\t{{.Image}}\t{{.Names}}\t{{.Status}}')
+}
+
+# Kubernetes (containerd, CRI-O, also K3s): the CRI tool, or nothing
+PROC_DIR="${PKGSCOPE_PROC_DIR:-/proc}"      # (tests point it elsewhere)
+CRI=()
+cri_find() {
+    [[ ${#CRI[@]} -gt 0 ]] && return 0
+    if have crictl; then
+        CRI=(crictl)
+    elif have k3s; then
+        CRI=(k3s crictl)                     # K3s brings its own crictl
+    else
+        return 1
+    fi
+    # without /etc/crictl.yaml crictl guesses the socket: K3s has its own
+    if ! run "${CRI[@]}" ps -q >/dev/null && [[ -S /run/k3s/containerd/containerd.sock ]]; then
+        CRI=("${CRI[@]}" --runtime-endpoint unix:///run/k3s/containerd/containerd.sock)
+    fi
+    return 0
+}
+
+# json_str <json> <key>: the first string value of "key" (crictl inspect)
+json_str() {
+    grep -o "\"$2\": *\"[^\"]*\"" <<<"$1" | head -n 1 | sed 's/^[^:]*: *"//; s/"$//'
+}
+
+# '*' mode: the running Kubernetes containers of this node. Their package
+# database is read through /proc/<pid>/root - nothing runs in the container
+# (distroless images too). Location: k8s:<namespace>/<pod>/<container>
+cri_scan_all() {
+    cri_find || return
+    local ids id js pid ns pod name image loc root out err
+    # stdout only: crictl warns on stderr also when it works (default endpoints)
+    ids=$(timeout "$CMD_TIMEOUT" "${CRI[@]}" ps -q </dev/null 2>/dev/null); err=$?
+    if [[ $err -ne 0 ]]; then
+        err=$(timeout "$CMD_TIMEOUT" "${CRI[@]}" ps -q </dev/null 2>&1 >/dev/null \
+              | grep -viE 'level=warn|^WARN' | grep -v '^[[:space:]]*$' | head -n 1)
+        note "Kubernetes (${CRI[*]:0:2}): not reachable (${err:0:200})"
+        return
+    fi
+    ids=$(grep -E '^[0-9a-f]{12,64}$' <<<"$ids")
+    if [[ $IS_ROOT -ne 1 ]]; then
+        [[ -n "$ids" ]] && note "Kubernetes: containers not checked (not root - /proc/<pid>/root is readable by root only)"
+        return
+    fi
+    for id in $ids; do
+        [[ -n "${CTR_DONE[$id]+x}" ]] && continue
+        CTR_DONE[$id]=1
+        js=$(run "${CRI[@]}" inspect "$id")
+        pid=$(grep -o '"pid": *[0-9]*' <<<"$js" | head -n 1 | grep -o '[0-9]*$')
+        ns=$(json_str "$js" io.kubernetes.pod.namespace)
+        pod=$(json_str "$js" io.kubernetes.pod.name)
+        name=$(json_str "$js" io.kubernetes.container.name)
+        image=$(json_str "$js" image)
+        loc="k8s:${ns:-?}/${pod:-?}/${name:-${id:0:12}}"
+        root="$PROC_DIR/$pid/root"
+        CTR_LOC+=("$loc"); CTR_ID+=("${id:0:12}"); CTR_IMG+=("$image"); CTR_STATUS+=("Up")
+        CTR_ENV+=("$(tr '\000' '\n' <"$PROC_DIR/$pid/environ" 2>/dev/null \
+                     | grep -E '^[A-Z][A-Z0-9_]*_VERSION=[^ ]+$' | head -n 8 | tr '\n' ' ' | sed 's/ $//')")
+        phase "container $loc"
+        if [[ -z "$pid" || ! -d "$root" ]]; then
+            note "$loc: file system not found (pid ${pid:-?}) - packages not checked"
+            continue
+        fi
+        out=$(ctr_pkgs_root "$root")
+        ctr_add_pkgs "$loc" "$id" "$image" "$out"
+        [[ $CTR_N -eq 0 ]] && note "$loc: no package list - no rpm/dpkg/apk database in the container (OS: ${CTR_OS:-unknown}${CTR_OSVER:+ $CTR_OSVER}; distroless/scratch image or self-built software?)"
+    done
 }
 
 # engine_scan <label> <command...>
@@ -1139,15 +1254,17 @@ check_containers() {
         engine_scan "nerdctl" nerdctl
     fi
 
-    # --- Kubernetes CRI (names only) ---
-    if have crictl && [[ $ALL_MODE -eq 0 ]]; then
-        local line
+    # --- Kubernetes (containerd, CRI-O, K3s) ---
+    if [[ $ALL_MODE -eq 1 ]]; then
+        cri_scan_all                         # packages of the running containers
+    elif cri_find; then
+        local line                           # deep search: names only
         while read -r line; do
             matches "$line" && add_finding cri_container "crictl" "${line:0:250}"
-        done < <(run crictl ps -a | tail -n +2)
+        done < <(run "${CRI[@]}" ps -a | tail -n +2)
         while read -r line; do
             matches "$line" && add_finding cri_image "crictl" "${line:0:250}"
-        done < <(run crictl images | tail -n +2)
+        done < <(run "${CRI[@]}" images | tail -n +2)
     fi
 
     # --- rootless (Docker + Podman) per user ---

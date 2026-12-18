@@ -55,7 +55,18 @@ container the `*_VERSION` variables are returned as well (`"env"` in the
 or `python` build that software from source, so it is in no package
 database - `PHP_VERSION=8.2.27` is how the full scan finds it. Containers
 without any package database (scratch images, self-built software) get a
-note with their main process. Files, processes, units,
+note with their main process.
+
+**Kubernetes** (1.7.0 and later): on a node with `crictl` - containerd,
+CRI-O, and K3s (`k3s crictl`, also with K3s's own socket
+`/run/k3s/containerd/containerd.sock`) - the running containers are
+listed with `crictl ps` and `crictl inspect` (namespace, pod, container,
+image, process). Their package database and `*_VERSION` variables are read
+on the node through `/proc/<pid>/root` and `/proc/<pid>/environ` of the
+container's main process: nothing is executed in the pod, distroless
+images work too. Needs root. Location: `k8s:<namespace>/<pod>/<container>`.
+The nodes are scanned like any host (Salt or ssh); a managed cluster without
+access to its nodes is not covered. Files, processes, units,
 images and stopped containers are not checked in this mode. The JSON output
 is compact (no `detail`/`version_full`, `source` only if it differs from the
 package name) so that a host with thousands of packages stays well below
@@ -90,7 +101,7 @@ search can take several minutes.
 | `container_env`, `image_env` | ENV variables such as `PHP_VERSION=8.2.12` |
 | `image_files`, `container_files` | files directly in the overlay layers (also stopped containers and unused images) |
 | `container_exec` | `exec` into running containers: binaries + version, packages (rpm/dpkg/apk) |
-| `cri_container`, `cri_image` | `crictl` (Kubernetes) |
+| `cri_container`, `cri_image` | `crictl` (Kubernetes; deep search: names - the full scan reads the packages of the pods) |
 
 **Rootless:** For every user with `~/.local/share/containers/storage`,
 Podman is queried as that user via `runuser`. Rootless Docker is reached via
