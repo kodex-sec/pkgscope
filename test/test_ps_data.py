@@ -301,5 +301,12 @@ class ContainerColumn(unittest.TestCase):
         self.assertEqual(D.container_cell({"containers": [off]}), "0 +1 stopped")
 
 
+class ContainerEnv(unittest.TestCase):
+    def test_versions(self):
+        c = {"env": "PHP_VERSION=8.2.27 COMPOSER_VERSION=2.7.1 PYTHON_PIP_VERSION=24.0"}
+        self.assertEqual(D.container_env(c), [("php", "8.2.27"), ("composer", "2.7.1"), ("python-pip", "24.0")])
+        self.assertEqual(D.container_env({}), [])                  # scanned by an older check script
+
+
 if __name__ == "__main__":
     unittest.main()

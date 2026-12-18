@@ -224,6 +224,12 @@ search. Quote patterns in the shell (`'*'`, `'php*'`).
   component: what matched - name/image, ENV, files, package), the
   matching images and container definitions (compose files, Quadlets), and
   below one section per container (image, container OS) with its packages.
+  Software that an image builds from source is in no package database
+  (the official `php`, `node`, `python` images and the app images based on
+  them: PHP in `/usr/local/bin`); the full scan finds it by the image's
+  `*_VERSION` variable (check script 1.6.0+): the Pkg search `php` lists
+  the container (`container app (php 8.2.27)`), the tab shows a column
+  SOFTWARE (ENV). Its CVEs are checked by the deep search (`F6`, NVD).
   The host packages tab lists only the packages of the host OS. Both list
   the packages with their number of CVEs, highest severity and the version
   that fixes all of them ("update to"). Containers with the same image and

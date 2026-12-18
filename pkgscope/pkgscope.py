@@ -512,7 +512,9 @@ class App(object):
         for c in r.get("containers") or []:
             loc, img = c.get("location", ""), c.get("image", "")
             repo = img.rsplit("/", 1)[-1].split("@")[0].split(":")[0]
-            if ok(loc.split(":", 1)[-1]) or ok(repo):
+            # also by the software of its *_VERSION variables (PHP_VERSION ->
+            # php): official images build it from source, it is no package
+            if ok(loc.split(":", 1)[-1]) or ok(repo) or any(ok(n) for n, _ in ps_data.container_env(c)):
                 ctrs.add(loc)
         pk = set()
         for i, f in enumerate(r.get("findings") or []):
@@ -765,7 +767,11 @@ class App(object):
                 s_ = "%s %s%s" % (p.get("name"), p.get("evr"), where)
                 if s_ not in names:
                     names.append(s_)
-            ctrs = ["container %s" % loc.split(":", 1)[-1] for loc in sorted(vm[1])]
+            ok = self._matcher(self.view())
+            env = dict((c.get("location"), [(n, ver) for n, ver in ps_data.container_env(c) if ok(n)])
+                       for c in r.get("containers") or [])
+            ctrs = ["container %s%s" % (loc.split(":", 1)[-1], (" (%s)" % ", ".join(
+                "%s %s" % nv for nv in env[loc])) if env.get(loc) else "") for loc in sorted(vm[1])]
             head = []
             if len(names) > 2:
                 head.append("%d packages" % len(names))
@@ -1257,9 +1263,12 @@ class App(object):
                      ps_vulndb.KEV_STATE["catalog"], ps_vulndb.KEV_STATE["released"], ps_vulndb.KEV_STATE["count"],
                      ps_vulndb.KEV_STATE["source"])) if ps_vulndb.KEV_STATE["count"] else
                  (ps_vulndb.KEV_STATE["error"] or "CISA KEV catalog loading ...")),
-             "CVE check:      %d worker processes for full scans (%s, %d cores)" % (
+             "CVE check:      %d worker processes for full scans (%s, %d cores%s)" % (
                  self.checker.nproc, ("fixed: cve_processes" if int(cfg.get("cve_processes") or 0) > 0 else
-                                      "%s per core" % cfg.get("cve_processes_per_core", 2)), os.cpu_count() or 1),
+                                      "%s per core" % cfg.get("cve_processes_per_core", 2)), os.cpu_count() or 1,
+                 ", fewer: %.0f MB of memory free" % ps_vulndb.mem_available_mb()
+                 if ps_vulndb.mem_available_mb() and int(cfg.get("cve_processes") or 0) <= 0 and self.checker.nproc <
+                 round(float(cfg.get("cve_processes_per_core", 2) or 0) * (os.cpu_count() or 1)) else ""),
              "Cache:          %s (TTL %s h)" % (ps_config.short_path(ps_config.cache_path(cfg)),
                                                 cfg.get("cache_ttl_hours")),
              "OSV:            %s" % (cfg["osv_url"] if cfg.get("use_osv", True) else "off"),
@@ -1717,6 +1726,7 @@ class App(object):
                     d["match"].add(self.CTR_MATCH[cat])
             elif cat in self.IMG_MATCH:
                 img_hits.setdefault(loc, set()).add(self.IMG_MATCH[cat])
+        env = dict((c.get("location"), ps_data.container_env(c)) for c in r.get("containers") or [])
         stopped = set(c["location"] for c in ps_data.stopped_containers(r))
         for loc in imgs:
             if loc not in stopped:          # stopped ones: own section below (tab 3)
@@ -1726,8 +1736,11 @@ class App(object):
             # package search in a full scan: only the matching containers
             vm = self.view_match(r)
             fs = r.get("findings") or []
+            ok = self._matcher(view)
             for loc in vm[1]:
-                info.setdefault(loc, {"match": set(), "pkgs": 0})["match"].add("name/image")
+                m = info.setdefault(loc, {"match": set(), "pkgs": 0})["match"]
+                hit = ["%s %s (ENV)" % nv for nv in env.get(loc) or [] if ok(nv[0])]
+                m.update(hit or ["name/image"])
             for i in vm[0]:
                 if ps_data.is_container_pkg(fs[i]):
                     info.setdefault(fs[i].get("location", ""), {"match": set(), "pkgs": 0})["match"].add("package")
@@ -1758,8 +1771,9 @@ class App(object):
             out.append(("CONTAINERS (%d)%s" % (len(info), "" if star else
                         " - MATCH: what matched '%s'" % what), A["dim"], None))
             if star:
-                fmt = "%%-%ds  %%-%ds  %%8s  %%5s" % (w_c, w_i)
-                out.append((fmt % ("CONTAINER", "IMAGE", "PACKAGES", "CVEs"), A["head"], None))
+                fmt = "%%-%ds  %%-%ds  %%8s  %%5s  %%s" % (w_c, w_i)
+                out.append((fmt % ("CONTAINER", "IMAGE", "PACKAGES", "CVEs", "SOFTWARE (ENV, no package)"),
+                            A["head"], None))
             else:
                 fmt = "%%-%ds  %%-%ds  %%-24s  %%8s  %%5s" % (w_c, w_i)
                 out.append((fmt % ("CONTAINER", "IMAGE", "MATCH", "PACKAGES", "CVEs"), A["head"], None))
@@ -1772,9 +1786,15 @@ class App(object):
                 if not star:
                     cols.append((", ".join(sorted(d["match"])) or "-")[:24])
                 cols += [d["pkgs"] or "-", cves.get(loc, "") or "-"]
+                if star:
+                    cols.append(", ".join("%s %s" % nv for nv in env.get(loc) or [])[:60])
                 out.append((fmt % tuple(cols), A["ok"] if (d["match"] and not star) else 0, None))
             if others:
                 out.append(("(%d other containers without a match)" % others, A["dim"], None))
+            if any("(ENV)" in x for d in info.values() for x in d["match"]) or (star and any(env.values())):
+                out.append(("Software from a *_VERSION variable (PHP_VERSION ...) is built into the image, not a "
+                            "package: the full scan finds it, its CVEs are checked by the deep search (F6, NVD)",
+                            A["dim"], None))
         if img_hits:
             out.append(("", 0, None))
             out.append(("IMAGES matching '%s' (%d)" % (what, len(img_hits)), A["dim"], None))

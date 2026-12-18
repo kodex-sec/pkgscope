@@ -31,7 +31,7 @@
 # (other users' rootless containers, /proc/*/maps, protected directories).
 # =============================================================================
 
-SCRIPT_VERSION="1.5.1"
+SCRIPT_VERSION="1.6.0"
 
 # ----------------------------------------------------------------------------
 # Defaults
@@ -732,6 +732,7 @@ defs_find() {
 declare -A LAYER_CACHE
 declare -A IMAGE_DONE
 CTR_LOC=(); CTR_ID=(); CTR_IMG=(); CTR_STATUS=()    # containers (JSON "containers"; status as in "ps -a")
+CTR_ENV=()                                          # their *_VERSION variables (software built into the image)
 declare -A CTR_DONE      # full container IDs already scanned (same container via several engines)
 
 # 'docker' can be the podman-docker wrapper (common on RHEL/Rocky): it would
@@ -958,6 +959,15 @@ ctr_what_runs() {
     printf 'main process: %s%s' "${cmd:0:120}" "${vers:+; $vers}"
 }
 
+# ctr_env_versions <id> <command...>: the *_VERSION variables of a container
+# (PHP_VERSION=8.2.12 NODE_VERSION=20.11.1) - software that official images
+# build from source (php, node, python ...): it is in no package database
+ctr_env_versions() {
+    local id="$1"; shift
+    timeout "$CMD_TIMEOUT" "$@" inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$id" </dev/null 2>/dev/null \
+        | grep -E '^[A-Z][A-Z0-9_]*_VERSION=[^ ]+$' | head -n 8 | tr '\n' ' ' | sed 's/ $//'
+}
+
 # '*' mode: package lists of all running containers of one engine
 engine_scan_all() {
     local label="$1"; shift
@@ -971,6 +981,7 @@ engine_scan_all() {
         [[ -n "${CTR_DONE[$id]+x}" ]] && continue      # already scanned via another engine
         CTR_DONE[$id]=1
         CTR_LOC+=("$label:$names"); CTR_ID+=("${id:0:12}"); CTR_IMG+=("$image"); CTR_STATUS+=("Up")
+        CTR_ENV+=("$(ctr_env_versions "$id" "$@")")
         phase "container $label:$names"
         out=$(timeout "$CMD_TIMEOUT" "$@" exec "$id" sh -c "$EXEC_ALL_SCRIPT" </dev/null 2>/dev/null); rc=$?
         how="exec"
@@ -1016,7 +1027,7 @@ engine_scan_all() {
     while IFS=$'\t' read -r -u 3 id image names status; do
         [[ -z "$id" || -n "${CTR_DONE[$id]+x}" ]] && continue
         CTR_DONE[$id]=1
-        CTR_LOC+=("$label:$names"); CTR_ID+=("${id:0:12}"); CTR_IMG+=("$image"); CTR_STATUS+=("$status")
+        CTR_LOC+=("$label:$names"); CTR_ID+=("${id:0:12}"); CTR_IMG+=("$image"); CTR_STATUS+=("$status"); CTR_ENV+=("")
     done 3< <(run "$@" ps -a --no-trunc --format '{{.ID}}\t{{.Image}}\t{{.Names}}\t{{.Status}}')
 }
 
@@ -1036,7 +1047,7 @@ engine_scan() {
         [[ -z "$id" ]] && continue
         [[ -n "${CTR_DONE[$id]+x}" ]] && continue      # already scanned via another engine
         CTR_DONE[$id]=1
-        CTR_LOC+=("$label:$names"); CTR_ID+=("${id:0:12}"); CTR_IMG+=("$image"); CTR_STATUS+=("$status")
+        CTR_LOC+=("$label:$names"); CTR_ID+=("${id:0:12}"); CTR_IMG+=("$image"); CTR_STATUS+=("$status"); CTR_ENV+=("")
         phase "container $label:$names"
         local sid=${id:0:12}
 
@@ -1400,7 +1411,8 @@ output_json() {
     sep=""
     for i in "${!CTR_LOC[@]}"; do
         je "${CTR_LOC[$i]}"; jl=$JE; je "${CTR_IMG[$i]}"; jd=$JE; je "${CTR_STATUS[$i]}"; jv=$JE
-        printf '%s{"location":"%s","id":"%s","image":"%s","status":"%s"}' "$sep" "$jl" "${CTR_ID[$i]}" "$jd" "$jv"
+        je "${CTR_ENV[$i]:-}"; jx=$JE
+        printf '%s{"location":"%s","id":"%s","image":"%s","status":"%s","env":"%s"}' "$sep" "$jl" "${CTR_ID[$i]}" "$jd" "$jv" "$jx"
         sep=","
     done
     printf '],"notes":['

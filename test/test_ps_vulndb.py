@@ -108,12 +108,16 @@ class UnchangedHosts(unittest.TestCase):
 class WorkerProcesses(unittest.TestCase):
     def test_count(self):
         from unittest import mock
-        with mock.patch.object(V.os, "cpu_count", return_value=4):
+        with mock.patch.object(V.os, "cpu_count", return_value=4), \
+                mock.patch.object(V, "mem_available_mb", return_value=None):
             self.assertEqual(V.process_count({}), 8)                                  # default: 2 per core
             self.assertEqual(V.process_count({"cve_processes_per_core": 4}), 16)
             self.assertEqual(V.process_count({"cve_processes_per_core": 100}), 64)    # at most 64
             self.assertEqual(V.process_count({"cve_processes": 3}), 3)                # fixed number first
             self.assertEqual(V.process_count({"cve_processes": 1, "cve_processes_per_core": 4}), 1)
+        with mock.patch.object(V.os, "cpu_count", return_value=4), \
+                mock.patch.object(V, "mem_available_mb", return_value=1000):
+            self.assertEqual(V.process_count({}), 2)                                  # 1 GB free: 2, not 8
 
     def test_full_scan_checked_in_a_process(self):
         # no packages: no network, but the whole way through a worker process
@@ -129,7 +133,12 @@ class WorkerProcesses(unittest.TestCase):
                     break
                 V.time.sleep(0.1)
             self.assertEqual(c.get("h1")["state"], "done")
-            self.assertIsNotNone(c.procs)                   # checked in a worker process
+            self.assertEqual(c.proc_checks, 1)              # checked in a worker process
+            for _ in range(50):                             # ended when the check is done (memory)
+                if c.procs is None:
+                    break
+                V.time.sleep(0.1)
+            self.assertIsNone(c.procs)
         finally:
             if c.procs:
                 c.procs.shutdown()

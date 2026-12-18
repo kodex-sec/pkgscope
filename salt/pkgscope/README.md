@@ -49,9 +49,13 @@ skipped with `--no-exec` or `--no-containers`). If `exec` is not possible
 (no shell in the image) or the container has no rpm/dpkg/apk tool, the
 package database (`/var/lib/dpkg/status`, `status.d/` of distroless images,
 `/lib/apk/db/installed`, the rpm database) is copied out with
-`docker|podman cp` and read on the host instead. Containers without any
-package database (scratch images, self-built software) get a note with their
-main process and `*_VERSION` variables. Files, processes, units,
+`docker|podman cp` and read on the host instead. Of every running
+container the `*_VERSION` variables are returned as well (`"env"` in the
+`containers` list, 1.6.0 and later): official images such as `php`, `node`
+or `python` build that software from source, so it is in no package
+database - `PHP_VERSION=8.2.27` is how the full scan finds it. Containers
+without any package database (scratch images, self-built software) get a
+note with their main process. Files, processes, units,
 images and stopped containers are not checked in this mode. The JSON output
 is compact (no `detail`/`version_full`, `source` only if it differs from the
 package name) so that a host with thousands of packages stays well below

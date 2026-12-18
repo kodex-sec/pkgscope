@@ -1002,7 +1002,32 @@ def process_count(cfg):
         except (TypeError, ValueError):
             per = 2
         n = int(round(per * (os.cpu_count() or 1)))
-    return max(1, min(MAX_PROCESSES, n))
+    n = max(1, min(MAX_PROCESSES, n))
+    free = mem_available_mb()
+    if free and n > 1:
+        # each process needs memory of its own (cache, answers being read);
+        # with too many the system ran out of memory and the program was
+        # killed: at most half of the free memory, PROCESS_MB each
+        cap = max(1, int(free * 0.5 // PROCESS_MB))
+        if cap < n:
+            log.info("CVE check: %d worker processes instead of %d - %.0f MB of memory free", cap, n, free)
+            n = cap
+    return n
+
+
+PROCESS_MB = 250            # memory one worker process may need while the cache is built
+
+
+def mem_available_mb():
+    """Free memory in MB (Linux: MemAvailable), None if unknown."""
+    try:
+        with open("/proc/meminfo") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / 1024.0
+    except (OSError, IOError, ValueError):
+        pass
+    return None
 
 
 class CveChecker(object):
@@ -1040,6 +1065,9 @@ class CveChecker(object):
         self.check_id = 0           # +1 when a check is finished (worker processes clear their memo)
         self.reused = 0             # hosts of this check whose unchanged result was taken over
         self.closing = False        # close(): quitting, nothing new is started
+        self.proc_checks = 0        # hosts checked in a worker process
+        self.texts = {}             # CVE texts of results from worker processes, each kept once
+        self.texts_lock = threading.Lock()
         if child:
             return
         # Full scans are checked in worker processes, one host each, on all
@@ -1113,8 +1141,10 @@ class CveChecker(object):
             return [], [], [], 1
         if comp == "*" and self.nproc > 1:
             try:
-                return self._process_pool().submit(
+                matches, notes, ecos, failed = self._process_pool().submit(
                     _proc_check, self.check_id, self.cache.epoch, row, comp).result()
+                self.proc_checks += 1
+                return self._share_texts(matches), notes, ecos, failed
             except Exception as e:      # a process died (memory?): this host in threads
                 if self.closing:
                     return [], [], [], 1
@@ -1123,6 +1153,30 @@ class CveChecker(object):
                 with self.procs_lock:
                     self.procs = None
         return self.check_row(row, comp)
+
+    def _share_texts(self, matches):
+        """Results of a worker process carry their own copy of every CVE text
+        (description, links) - with many hosts that multiplied the memory
+        until the program was killed. Each text is kept once, as in this
+        process (_record_texts)."""
+        with self.texts_lock:
+            for m in matches:
+                for k in ("summary", "details", "published"):
+                    v = m.get(k)
+                    if v:
+                        m[k] = self.texts.setdefault(v, v)
+                refs = m.get("refs")
+                if refs:
+                    m["refs"] = self.texts.setdefault(tuple(refs), refs)
+        return matches
+
+    def _end_processes(self):
+        """The worker processes keep their caches (about 100 MB each): ended
+        when a check is done, the next check starts new ones (a second)."""
+        with self.procs_lock:
+            procs, self.procs = self.procs, None
+        if procs is not None:
+            _shutdown(procs)
 
     def _process_pool(self):
         with self.procs_lock:
@@ -1232,6 +1286,7 @@ class CveChecker(object):
                 last = self.active == 0 and self.q.empty()
             if last:
                 self._memo_clear()      # check finished: the next one reads the cache again
+                self._end_processes()   # and their memory is given back
 
     # --- Matching ---------------------------------------------------------------
     def check_row(self, row, component):
@@ -1436,6 +1491,9 @@ def _proc_init(cfg):
     except Exception:
         pass
     _PROC = CveChecker(cfg, child=True)
+    # several of these run at once: less kept in memory than in one process
+    _PROC.cache.MEM_LIMIT = {"osvv": 1500, "nvd": 200}
+    _PROC.MEMO_LIMIT = 10000
 
 
 def _proc_check(check_id, epoch, row, comp):
@@ -1448,4 +1506,6 @@ def _proc_check(check_id, epoch, row, comp):
     if p.check_id != check_id:          # a new check: answers are read from the cache again
         p._memo_clear()
         p.check_id = check_id
+        with _TEXTS_LOCK:
+            _TEXTS.clear()                  # the texts of the last check
     return p.check_row(row, comp)

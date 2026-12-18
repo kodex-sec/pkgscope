@@ -246,6 +246,18 @@ def same_image_groups(by_loc, images):
     return out
 
 
+def container_env(c):
+    """*_VERSION variables of a container (check script 1.6.0+): software that
+    official images build from source, not in any package database.
+    -> [(name, version)], e.g. [("php", "8.2.12"), ("composer", "2.7.1")]."""
+    out = []
+    for item in (c or {}).get("env", "").split():
+        k, _, v = item.partition("=")
+        if k.endswith("_VERSION") and v:
+            out.append((k[:-len("_VERSION")].lower().replace("_", "-"), v))
+    return out
+
+
 def is_stopped(c):
     """A container of the 'containers' list that is not running ('Exited (0)
     5 days ago', 'Created' ...). Scans before check script 1.4.0 have no
