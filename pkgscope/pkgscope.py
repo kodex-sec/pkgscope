@@ -800,10 +800,12 @@ class App(object):
 
     def busy(self, text):
         """Show text at once, before work that blocks the screen (loading a
-        large result): the message line, or at the start a plain screen."""
+        large result): in a small window in the middle - the message line
+        alone was easy to miss - or at the start a plain screen."""
         self.message(text)
         try:
             self.draw()
+            self._busy_box(text)
             self.scr.refresh()
         except Exception:
             try:
@@ -813,6 +815,18 @@ class App(object):
                 self.scr.refresh()
             except curses.error:
                 pass
+
+    def _busy_box(self, text):
+        """Window in the middle of the screen: 'Loading ...' and the text."""
+        H, W = self.scr.getmaxyx()
+        w = max(30, min(W - 4, 76))
+        lines = [""] + textwrap.wrap(text, w - 6) + [""]
+        h = len(lines) + 2
+        y, x = max(0, (H - h) // 2), max(0, (W - w) // 2)
+        self._box(y, x, h, w, "Loading ...")
+        for i, line in enumerate(lines):
+            self.put(y + 1 + i, x + 3, line.center(w - 6), curses.A_BOLD, w - 6)
+        self.cursor = None
 
     def _hint_saved(self):
         try:
