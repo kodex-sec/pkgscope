@@ -1811,9 +1811,9 @@ class App(object):
             if others:
                 out.append(("(%d other containers without a match)" % others, A["dim"], None))
             if any("(ENV)" in x for d in info.values() for x in d["match"]) or (star and any(env.values())):
-                out.append(("Software from a *_VERSION variable (PHP_VERSION ...) is built into the image, not a "
-                            "package: the full scan finds it, its CVEs are checked by the deep search (F6, NVD)",
-                            A["dim"], None))
+                out.append(("Software from a *_VERSION variable (PHP_VERSION ...) or an image label (Kubernetes: "
+                            "logstash 8.17.0) is built into the image, not a package: the full scan finds it, its "
+                            "CVEs are checked by the deep search (F6, NVD)", A["dim"], None))
         if img_hits:
             out.append(("", 0, None))
             out.append(("IMAGES matching '%s' (%d)" % (what, len(img_hits)), A["dim"], None))

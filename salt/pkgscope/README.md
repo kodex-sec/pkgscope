@@ -65,6 +65,14 @@ image, process). Their package database and `*_VERSION` variables are read
 on the node through `/proc/<pid>/root` and `/proc/<pid>/environ` of the
 container's main process: nothing is executed in the pod, distroless
 images work too. Needs root. Location: `k8s:<namespace>/<pod>/<container>`.
+The image name comes from the CRI annotation (`io.kubernetes.cri.image-name`,
+CRI-O `io.kubernetes.cri-o.ImageName`) - the status often holds only the
+image ID - and the software an image declares in its OCI labels
+(`org.opencontainers.image.title` / `version`, or `org.label-schema.*`,
+read with `crictl inspecti`) is returned like a `*_VERSION` variable:
+Elasticsearch, Logstash and Kibana bring theirs without a package
+(`LOGSTASH_VERSION=8.17.0`). A container whose process is in the node's own
+mount namespace is skipped (its files would be the node's).
 The nodes are scanned like any host (Salt or ssh); a managed cluster without
 access to its nodes is not covered. Files, processes, units,
 images and stopped containers are not checked in this mode. The JSON output

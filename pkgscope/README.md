@@ -233,7 +233,9 @@ search. Quote patterns in the shell (`'*'`, `'php*'`).
   Kubernetes pods (containerd, CRI-O, K3s; check script 1.7.0+) are in
   the same tab, as `k8s:<namespace>/<pod>/<container>`: the check script
   reads their packages on the node (scan the nodes as hosts, as root).
-  The Pkg search also finds them by namespace or pod name.
+  The Pkg search also finds them by namespace or pod name, and by the
+  software their image declares in its labels (`logstash`, `kibana`,
+  `elasticsearch` with the version).
   The host packages tab lists only the packages of the host OS. Both list
   the packages with their number of CVEs, highest severity and the version
   that fixes all of them ("update to"). Containers with the same image and

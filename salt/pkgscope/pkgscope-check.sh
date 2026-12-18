@@ -31,7 +31,7 @@
 # (other users' rootless containers, /proc/*/maps, protected directories).
 # =============================================================================
 
-SCRIPT_VERSION="1.7.0"
+SCRIPT_VERSION="1.7.1"
 
 # ----------------------------------------------------------------------------
 # Defaults
@@ -1102,6 +1102,42 @@ json_str() {
     grep -o "\"$2\": *\"[^\"]*\"" <<<"$1" | head -n 1 | sed 's/^[^:]*: *"//; s/"$//'
 }
 
+# cri_pid <id> <inspect json>: the main process of a container. Not the first
+# "pid" of the JSON: K3s sorts the keys, and info.config...namespace_options
+# has a "pid" (1 = the container's own PID namespace) before info.pid
+cri_pid() {
+    local p
+    p=$(run "${CRI[@]}" inspect -o go-template --template '{{.info.pid}}' "$1" | tr -dc '0-9')
+    [[ -z "$p" ]] && p=$(grep -oE '^    "pid": *[0-9]+' <<<"$2" | head -n 1 | grep -oE '[0-9]+$')
+    printf '%s' "$p"
+}
+
+# cri_image <inspect json>: the image name (status.image is often just its ID)
+cri_image() {
+    local v
+    for k in io.kubernetes.cri.image-name io.kubernetes.cri-o.ImageName userSpecifiedImage; do
+        v=$(json_str "$1" "$k"); [[ -n "$v" ]] && { printf '%s' "$v"; return; }
+    done
+    v=$(grep -o '"image": *"[^"]*"' <<<"$1" | sed 's/^[^:]*: *"//; s/"$//' | grep -v '^sha256:' | head -n 1)
+    [[ -z "$v" ]] && v=$(json_str "$1" imageRef | sed 's/@sha256:.*//')
+    printf '%s' "${v:-$(json_str "$1" image)}"
+}
+
+# cri_image_software <image>: the software an image says it contains (OCI
+# labels: logstash 8.17.0) as NAME_VERSION=... - Elastic, Kibana and other
+# images bring theirs without a package
+cri_image_software() {
+    local js title ver
+    js=$(run "${CRI[@]}" inspecti "$1")
+    title=$(json_str "$js" org.opencontainers.image.title)
+    [[ -z "$title" ]] && title=$(json_str "$js" org.label-schema.name)
+    ver=$(json_str "$js" org.opencontainers.image.version)
+    [[ -z "$ver" ]] && ver=$(json_str "$js" org.label-schema.version)
+    [[ -n "$title" && -n "$ver" && "$ver" != *" "* ]] || return 0
+    title=$(printf '%s' "$title" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9\n' '_' | sed 's/__*/_/g; s/^_//; s/_$//')
+    [[ -n "$title" ]] && printf '%s_VERSION=%s' "$title" "$ver"
+}
+
 # '*' mode: the running Kubernetes containers of this node. Their package
 # database is read through /proc/<pid>/root - nothing runs in the container
 # (distroless images too). Location: k8s:<namespace>/<pod>/<container>
@@ -1121,23 +1157,32 @@ cri_scan_all() {
         [[ -n "$ids" ]] && note "Kubernetes: containers not checked (not root - /proc/<pid>/root is readable by root only)"
         return
     fi
+    local host_mnt imgsw env
+    host_mnt=$(readlink "$PROC_DIR/1/ns/mnt" 2>/dev/null)
     for id in $ids; do
         [[ -n "${CTR_DONE[$id]+x}" ]] && continue
         CTR_DONE[$id]=1
         js=$(run "${CRI[@]}" inspect "$id")
-        pid=$(grep -o '"pid": *[0-9]*' <<<"$js" | head -n 1 | grep -o '[0-9]*$')
+        pid=$(cri_pid "$id" "$js")
         ns=$(json_str "$js" io.kubernetes.pod.namespace)
         pod=$(json_str "$js" io.kubernetes.pod.name)
         name=$(json_str "$js" io.kubernetes.container.name)
-        image=$(json_str "$js" image)
+        image=$(cri_image "$js")
         loc="k8s:${ns:-?}/${pod:-?}/${name:-${id:0:12}}"
         root="$PROC_DIR/$pid/root"
-        CTR_LOC+=("$loc"); CTR_ID+=("${id:0:12}"); CTR_IMG+=("$image"); CTR_STATUS+=("Up")
-        CTR_ENV+=("$(tr '\000' '\n' <"$PROC_DIR/$pid/environ" 2>/dev/null \
-                     | grep -E '^[A-Z][A-Z0-9_]*_VERSION=[^ ]+$' | head -n 8 | tr '\n' ' ' | sed 's/ $//')")
+        imgsw=$(cri_image_software "$image")
+        env=$(tr '\000' '\n' <"$PROC_DIR/$pid/environ" 2>/dev/null \
+              | grep -E '^[A-Z][A-Z0-9_]*_VERSION=[^ ]+$' | head -n 8 | tr '\n' ' ' | sed 's/ $//')
+        [[ -n "$imgsw" && " $env " != *" ${imgsw%%=*}="* ]] && env="${env:+$env }$imgsw"
+        CTR_LOC+=("$loc"); CTR_ID+=("${id:0:12}"); CTR_IMG+=("$image"); CTR_STATUS+=("Up"); CTR_ENV+=("$env")
         phase "container $loc"
-        if [[ -z "$pid" || ! -d "$root" ]]; then
-            note "$loc: file system not found (pid ${pid:-?}) - packages not checked"
+        if [[ -z "$pid" || "$pid" -le 1 || ! -d "$root" ]]; then
+            note "$loc: main process not found (pid ${pid:-?}) - packages not checked"
+            continue
+        fi
+        # never the host: a process in the host's mount namespace has its files
+        if [[ -n "$host_mnt" && "$(readlink "$PROC_DIR/$pid/ns/mnt" 2>/dev/null)" == "$host_mnt" ]]; then
+            note "$loc: process $pid is not in a container of its own - packages not checked"
             continue
         fi
         out=$(ctr_pkgs_root "$root")
