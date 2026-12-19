@@ -81,6 +81,8 @@ WEB_TEXT = [(re.compile(a), b) for a, b in [
     (r"\s+F6: again, F7: all hosts, X: delete", ""),
     (r"\s*\(F6: again\)", ""),
     (r" - F6 starts it again", ""),
+    (r"\bby d \(distro\)", "by the Distro choice"),
+    (r"\bby v \(vulnerable only\)", "by 'vulnerable only'"),
 ]]
 
 
@@ -212,7 +214,7 @@ class Web(object):
                 status.append("severity: %s (%s)" % (pk.MIN_SEV[v.minsev][0], v.sev_source_label()))
             h = v.hidden_text(True)
             if h:
-                status.append("hidden: " + h)
+                status.append("hidden: " + web_text(h))     # no console keys (d, v)
         return {
             "loaded": {"target": d.get("target", self.tgt),
                        "saved": time.strftime("%Y-%m-%d %H:%M", time.localtime(d.get("saved", 0))) if d else "",

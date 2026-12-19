@@ -62,6 +62,8 @@ class WebText(unittest.TestCase):
         self.assertEqual(ps_web.web_text("1 of 2 host packages affected (x)   'v' shows all packages"),
                          "1 of 2 host packages affected (x)")
         self.assertIn("console", ps_web.web_text("CVE check not started yet - press 'c'."))
+        self.assertEqual(ps_web.web_text("2 by v (vulnerable only), 1 by d (distro)"),
+                         "2 by 'vulnerable only', 1 by the Distro choice")
 
 
 class Tls(unittest.TestCase):

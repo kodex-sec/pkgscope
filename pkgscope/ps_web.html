@@ -103,7 +103,7 @@ dialog a { color: var(--accent); }
   <label>Distro <select id="distro"></select></label>
   <label>Sort <select id="sort"></select></label>
   <label><input type="checkbox" id="vuln"> vulnerable only</label>
-  <button id="reset" title="Pkg, Target and CVE back to everything (key *)">Reset</button>
+  <button id="reset" title="Show everything again: Pkg, Target, CVE, Severity, Distro and 'vulnerable only' back to the start (key *)">Reset</button>
   <button id="kevbtn" title="The CVEs of all hosts that are exploited in the wild (CISA KEV) - key K">Exploited CVEs</button>
   <span class="enter" id="enterhint" hidden>Enter: search</span>
 </div>
@@ -128,7 +128,7 @@ dialog a { color: var(--accent); }
   <div class="detail" id="detail"></div>
 </div>
 <div class="hint">Pkg, Target and CVE search when Enter is pressed (Esc: back to the shown search).
-  Keys: &uarr; &darr; host, &larr; &rarr; or 1-5 tab, / Pkg field, * reset the search, K exploited CVEs. Click a package row in the CVE tab to show its CVEs, a CVE or package for its details.
+  Keys: &uarr; &darr; host, &larr; &rarr; or 1-5 tab, / Pkg field, * reset all filters, K exploited CVEs. Click a package row in the CVE tab to show its CVEs, a CVE or package for its details.
   New scans run in the console (pkgscope.py); this page loads a newer saved result by itself. PkgScope {{VERSION}}</div>
 <dialog id="pop"><div class="dh"><span id="poptitle"></span><button id="popclose">Close</button></div><pre id="poptext"></pre></dialog>
 <script>
@@ -192,6 +192,7 @@ function fillSelect(el, items, value) {
 
 function initControls(st) {
   const o = st.options, d = st.defaults;
+  S.defaults = d;
   const want = (el, dflt) => el.dataset.want !== undefined ? el.dataset.want : dflt;
   fillSelect($("sev"), o.sev.map(([n, l]) => [n, l]), want($("sev"), d.sev));
   fillSelect($("distro"), o.distro.map((n, i) => [n, String(i)]), want($("distro"), "0"));
@@ -363,8 +364,14 @@ function markPending() {
   }
   $("enterhint").hidden = !any;
 }
+// every filter that hides hosts, not only the text fields: with a Distro or
+// 'vulnerable only' left on, Reset seemed to do nothing (the sort stays)
 function resetSearch() {
   for (const f of TEXT) { $(f).value = ""; S.applied[f] = ""; }
+  const d = S.defaults || {};
+  if (d.sev !== undefined) $("sev").value = d.sev;
+  $("distro").value = "0";
+  $("vuln").checked = d.vuln === "1";
   markPending();
   loadState();
 }
