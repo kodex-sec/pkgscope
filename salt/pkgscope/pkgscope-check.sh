@@ -31,7 +31,7 @@
 # (other users' rootless containers, /proc/*/maps, protected directories).
 # =============================================================================
 
-SCRIPT_VERSION="1.7.2"
+SCRIPT_VERSION="1.7.4"
 
 # ----------------------------------------------------------------------------
 # Defaults
@@ -350,9 +350,12 @@ while [[ -n "$_p" && "$_p" != "0" && "$_p" != "1" ]]; do
     _p=$(awk '/^PPid:/ {print $2}' "/proc/$_p/status" 2>/dev/null)
 done
 unset _p
+# is_self <pid> [args]: args as listed - our own short-lived subshells
+# (proc_list's $(...)) are gone when checked, their cmdline is empty then
 is_self() {
     local pid="$1" cmd
     [[ "$ANCESTORS" == *" $pid "* ]] && return 0
+    [[ -n "$SELF_CMDLINE" && "${2:-}" == "$SELF_CMDLINE" ]] && return 0
     cmd=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | sed 's/ $//')
     [[ -n "$SELF_CMDLINE" && "$cmd" == "$SELF_CMDLINE" ]]
 }
@@ -639,21 +642,60 @@ check_files() {
 # ============================================================================
 # 3) Processes
 # ============================================================================
+# proc_list: "pid user args" of every process, read from /proc itself - no
+# ps needed (missing in minimal images, BusyBox ps knows no -eo user:32),
+# nothing hidden by a ps alias or wrapper. User = effective UID, as in ps;
+# kernel threads (empty cmdline) as "[comm]", as in ps. Without /proc
+# (not Linux) ps is used.
+declare -A UID_NAME
+proc_list() {
+    local d pid uid key rest args name x
+    if [[ ! -r "$PROC_DIR/1/status" && ! -r "$PROC_DIR/self/status" ]]; then
+        ps -eo pid=,user:32=,args= 2>/dev/null
+        return
+    fi
+    if [[ ${#UID_NAME[@]} -eq 0 ]]; then
+        while IFS=: read -r name x uid rest; do
+            [[ -n "$uid" && -z "${UID_NAME[$uid]}" ]] && UID_NAME[$uid]=$name
+        done < <(getent passwd 2>/dev/null || cat /etc/passwd 2>/dev/null)
+        UID_NAME[-]=-
+    fi
+    for d in "$PROC_DIR"/[0-9]*; do
+        pid=${d##*/}
+        [[ "$pid" =~ ^[0-9]+$ ]] || continue
+        uid=""
+        while read -r key x uid rest; do
+            [[ "$key" == Uid: ]] && break
+            uid=""
+        done 2>/dev/null < "$d/status"
+        [[ -z "$uid" ]] && continue            # gone in the meantime
+        args=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline")
+        args=${args%"${args##*[! ]}"}            # trailing blanks (padded cmdlines)
+        if [[ -z "$args" ]]; then
+            read -r name 2>/dev/null < "$d/comm"
+            args="[$name]"
+        fi
+        printf '%s %s %s\n' "$pid" "${UID_NAME[$uid]:-$uid}" "${args//$'\n'/ }"
+    done
+}
+
 check_processes() {
     local pid user args exe comm argv0 hit ctr pver pfull extra
     while read -r pid user args; do
         [[ -z "$pid" ]] && continue
-        is_self "$pid" && continue
-        exe=$(readlink "/proc/$pid/exe" 2>/dev/null)
-        comm=$(cat "/proc/$pid/comm" 2>/dev/null)
+        is_self "$pid" "$args" && continue
+        exe=$(readlink "$PROC_DIR/$pid/exe" 2>/dev/null)
+        comm=$(cat "$PROC_DIR/$pid/comm" 2>/dev/null)
         argv0=${args%% *}; argv0=${argv0%:}
         hit=""
         if matches "${exe##*/}" || matches "$comm" || matches "${argv0##*/}"; then
             hit=process
         elif matches "$args"; then
             # pkgscope itself: the salt call on the master (cmd.script
-            # .../pkgscope-check.sh <name>) and the console UI - no find
-            [[ "$args" == *pkgscope-check* || "$args" == *pkgscope.py* ]] && continue
+            # .../pkgscope-check.sh <name>), the copy the ssh backend runs
+            # (/tmp/pkgscope.XXXXXX) and the console UI - no find
+            [[ "$args" == *pkgscope-check* || "$args" == */tmp/pkgscope.* \
+               || "$args" == *pkgscope.py* ]] && continue
             is_ignored_proc "$pid" "$args" && continue
             hit=process_args
         fi
@@ -673,7 +715,7 @@ check_processes() {
             pver="$BIN_V"; pfull="$BIN_RAW"
         fi
         add_finding "$hit" "pid=$pid" "user=$user exe=${exe:-?}$ctr cmd=${args:0:200}$extra" "$pver" "$pfull"
-    done < <(ps -eo pid=,user:32=,args= 2>/dev/null)
+    done < <(proc_list)
 
     # Processes that have matching libraries loaded (e.g. Apache + libphp.so)
     if [[ -d /proc/1 ]]; then

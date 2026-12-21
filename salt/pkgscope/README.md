@@ -101,7 +101,7 @@ search can take several minutes.
 | `package_residual` | dpkg "rc" = removed, only configuration left |
 | `snap`, `flatpak`, `alternatives` | `snap list`, `flatpak list`, `update-alternatives`/`alternatives` |
 | `file_bin`, `file_lib`, `file_dir`, `file_link` | `find` where software is installed: /etc /opt /usr /bin /sbin /lib /lib64 /srv/www /var/www /var/opt /app /apps /appl and `bin`, `.local/bin`, `.local/lib` of root and the users (more with `-p`, everything with `--deep`) – binaries incl. version, `.so/.jar/.war/.phar`, directories, symlinks |
-| `process`, `process_args` | `ps` – match on exe/comm/argv0 or (weaker) only in the arguments; incl. container mapping via cgroup. Matches in the arguments of Salt commands and the jobs they run (`salt '*' cmd.run 'ps aux \| grep php'`, `salt-call`, `/tmp/__salt.tmp…`) are skipped (1.7.2, `--proc-ignore`) |
+| `process`, `process_args` | process list read from `/proc` (1.7.3; no `ps` needed, so also BusyBox and minimal systems; `ps` only without `/proc`) – match on exe/comm/argv0 or (weaker) only in the arguments; incl. container mapping via cgroup. Matches in the arguments of Salt commands and the jobs they run (`salt '*' cmd.run 'ps aux \| grep php'`, `salt-call`, `/tmp/__salt.tmp…`) are skipped (1.7.2, `--proc-ignore`) |
 | `process_lib` | `/proc/*/maps` – processes that have matching libraries loaded (e.g. Apache with `libphp.so`) |
 | `listen_port` | `ss` – ports of the processes found |
 | `unit` | systemd units |
