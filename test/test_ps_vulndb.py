@@ -273,6 +273,88 @@ class UnchangedRecords(unittest.TestCase):
         self.assertEqual(Http.calls, 1)                     # changed at OSV: loaded again
 
 
+class PagedQueries(unittest.TestCase):
+    """Kernel packages: thousands of vulns over several pages - only IDs via
+    querybatch, the records one by one (never /v1/query with full records)."""
+
+    def osv(self, tmp, pages, fail_eco=False):
+        calls = []
+
+        class Http(object):
+            def request(self, url, data=None):
+                calls.append((url, data))
+                if url.endswith("/querybatch"):
+                    if fail_eco:
+                        raise V.HttpError(400, "bad ecosystem")
+                    res = []
+                    for q in data["queries"]:
+                        n = int(q.get("page_token") or 0)
+                        r = {"vulns": [{"id": "V-%d" % n, "modified": "2026-12-01T00:00:00Z"}]}
+                        if n + 1 < pages:
+                            r["next_page_token"] = str(n + 1)
+                        res.append(r)
+                    return {"results": res}
+                vid = url.rsplit("/", 1)[1]
+                return dict(REC, id=vid, modified="2026-12-01T00:00:00Z")
+        return V.OSV({"osv_url": "https://x/v1"}, Http(), V.DiskCache(tmp, 24)), calls
+
+    def test_prefetch_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            osv, calls = self.osv(tmp, 3)
+            osv.good_ecos.add("Ubuntu:22.04:LTS")
+            osv.prefetch([("Ubuntu:22.04:LTS", "linux", "5.15.0-1"), ("Ubuntu:22.04:LTS", "bash", "5.1")])
+            self.assertEqual([c[0] for c in calls], ["https://x/v1/querybatch"] * 3)
+            self.assertEqual(len(calls[1][1]["queries"]), 2)
+            self.assertEqual([i[0] for i in osv.cache.get("osvq", "Ubuntu:22.04:LTS|linux|5.15.0-1")],
+                             ["V-0", "V-1", "V-2"])
+            self.assertFalse([c for c in calls if c[0].endswith("/query")])
+
+    def test_query_ids_then_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            osv, calls = self.osv(tmp, 2)
+            vulns = osv.query("Debian:12", "linux", "6.1")
+            self.assertEqual([v["id"] for v in vulns], ["V-0", "V-1"])
+            self.assertTrue(all(v.get("_compact") for v in vulns))
+            self.assertFalse([c for c in calls if c[0].endswith("/query")])
+            n = len(calls)
+            osv.query("Debian:12", "linux", "6.1")              # cached
+            self.assertEqual(len(calls), n)
+
+    def test_unknown_ecosystem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            osv, _ = self.osv(tmp, 1, fail_eco=True)
+            self.assertRaises(V.EcosystemUnknown, osv.query, "Nope:1", "x", "1")
+            self.assertIn("Nope:1", osv.bad_ecos)
+
+    def test_too_many_pages_not_cached(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            osv, _ = self.osv(tmp, 10)
+            osv.MAX_PAGES = 3
+            self.assertRaises(V.HttpError, osv.query, "Debian:12", "linux", "6.1")
+            self.assertIsNone(osv.cache.get("osvq", "Debian:12|linux|6.1"))
+
+
+class WorkerEndsWithProgram(unittest.TestCase):
+    def test_orphan_exits(self):
+        import subprocess
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pkgscope")
+        child = ("import os, sys, time; sys.path.insert(0, %r); import ps_vulndb; "
+                 "ps_vulndb._watch_parent(os.getppid(), 0.1); print(os.getpid(), flush=True); time.sleep(30)" % here)
+        parent = ("import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', %r], "
+                  "stdout=subprocess.PIPE); print(p.stdout.readline().decode().strip(), flush=True)" % child)
+        out = subprocess.run([sys.executable, "-c", parent], stdout=subprocess.PIPE, timeout=30).stdout
+        pid = int(out.split()[0])
+        for _ in range(100):
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                break
+            V.time.sleep(0.1)
+        else:
+            os.kill(pid, 9)
+            self.fail("worker still running after its parent ended")
+
+
 class CompactRecords(unittest.TestCase):
     def test_same_entries(self):
         full = V.osv_entries(REC, "Rocky Linux:9", ["x"])

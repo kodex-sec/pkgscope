@@ -606,17 +606,14 @@ class OSV(object):
                 continue
             todo.append((eco, name, ver, k))
         def batch(chunk):
-            body = {"queries": [{"package": {"name": n, "ecosystem": e}, "version": v}
-                                for e, n, v, _ in chunk]}
             try:
-                r = self.http.request(self.url + "/querybatch", body)
+                ids = self._ids([(e, n, v) for e, n, v, _ in chunk])
             except HttpError:
                 return
-            for (e, n, v, k), res in zip(chunk, r.get("results") or []):
-                if res.get("next_page_token"):
-                    continue    # many vulns: query() pages through them itself
-                # with 'modified': vuln() reuses an unchanged record
-                self.cache.put("osvq", k, [[x.get("id", ""), x.get("modified", "")] for x in (res.get("vulns") or [])])
+            for (e, n, v, k), lst in zip(chunk, ids):
+                if lst is not None:
+                    # with 'modified': vuln() reuses an unchanged record
+                    self.cache.put("osvq", k, lst)
         chunks = [todo[i:i + self.BATCH] for i in range(0, len(todo), self.BATCH)]
         # a batch takes OSV seconds: a host with 5000 packages sends 5 of them
         # at the same time instead of one after the other
@@ -644,38 +641,60 @@ class OSV(object):
                 pass
         list(pool.map(one, need))
 
+    MAX_PAGES = 100         # per query (a kernel package: a few pages)
+
+    def _ids(self, keys):
+        """[id, modified] of the vulns of many (eco, name, version) queries
+        via /v1/querybatch, all pages; None for a query OSV did not answer.
+        Only IDs: /v1/query answers with the full records, page by page -
+        for a kernel package with thousands of vulns hundreds of megabytes,
+        in several worker processes at the same time, until the system ran
+        out of memory. The records are loaded one by one by vuln() (cache,
+        compacted at once). Raises HttpError."""
+        out = [None] * len(keys)
+        todo = [(i, None) for i in range(len(keys))]
+        for _page in range(self.MAX_PAGES):
+            if not todo:
+                break
+            qs = []
+            for i, token in todo:
+                e, n, v = keys[i]
+                q = {"package": {"name": n, "ecosystem": e}, "version": v}
+                if token:
+                    q["page_token"] = token
+                qs.append(q)
+            r = self.http.request(self.url + "/querybatch", {"queries": qs})
+            nxt = []
+            for (i, _), res in zip(todo, r.get("results") or []):
+                if out[i] is None:
+                    out[i] = []
+                out[i].extend([x.get("id", ""), x.get("modified", "")] for x in (res.get("vulns") or []))
+                if res.get("next_page_token"):
+                    nxt.append((i, res["next_page_token"]))
+            todo = nxt
+        for i, _ in todo:               # more pages than MAX_PAGES: not cached, query fails
+            out[i] = None
+        return out
+
     def query(self, eco, name, version):
         """Returns all vulns (full records) that affect this version."""
         if eco in self.bad_ecos:
             raise EcosystemUnknown(eco)
         key = "%s|%s|%s" % (eco, name, version)
         ids = self.cache.get("osvq", key)
-        if ids is not None:
-            # entries: [id, modified] (querybatch) or id (single query, older caches)
-            return [v for v in (self.vuln(*i) if isinstance(i, list) else self.vuln(i) for i in ids) if v]
-        vulns = []
-        token = None
-        while True:
-            q = {"package": {"name": name, "ecosystem": eco}, "version": version}
-            if token:
-                q["page_token"] = token
+        if ids is None:
             try:
-                r = self.http.request(self.url + "/query", q)
+                ids = self._ids([(eco, name, version)])[0]
             except HttpError as e:
                 if e.code == 400:
                     self.bad_ecos.add(eco)
                     raise EcosystemUnknown(eco)
                 raise
-            # compact at once: full records of e.g. kernel packages are huge
-            vulns.extend(compact_osv(v) for v in (r.get("vulns") or []))
-            token = r.get("next_page_token")
-            del r
-            if not token:
-                break
-        for v in vulns:
-            self.cache.put("osvv", v.get("id", ""), v)
-        self.cache.put("osvq", key, [v.get("id", "") for v in vulns])
-        return vulns
+            if ids is None:
+                raise HttpError(0, "OSV gave no complete answer for %s %s %s" % (eco, name, version))
+            self.cache.put("osvq", key, ids)
+        # entries: [id, modified] (querybatch) or id (single query, older caches)
+        return [v for v in (self.vuln(*i) if isinstance(i, list) else self.vuln(i) for i in ids) if v]
 
 
 def _osv_affected(v, eco, names):
@@ -1510,10 +1529,27 @@ def _proc_init(cfg):
         log.setLevel(logging.DEBUG if cfg.get("log_debug") else logging.INFO)
     except Exception:
         pass
+    _watch_parent(os.getppid())
     _PROC = CveChecker(cfg, child=True)
     # several of these run at once: less kept in memory than in one process
     _PROC.cache.MEM_LIMIT = {"osvv": 1500, "nvd": 200}
     _PROC.MEMO_LIMIT = 10000
+
+
+def _watch_parent(ppid, interval=1.0):
+    """End this worker process when the program is gone. Killed by the
+    system (out of memory) the program could not end its workers: they
+    went on checking and holding memory, and the next start found too
+    little free memory and was killed as well."""
+    def watch():
+        while True:
+            time.sleep(interval)
+            if os.getppid() != ppid:
+                os._exit(1)
+    t = threading.Thread(target=watch, name="parentwatch")
+    t.daemon = True
+    t.start()
+    return t
 
 
 def _proc_check(check_id, epoch, row, comp):
