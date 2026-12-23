@@ -54,10 +54,10 @@ versions) and the CVEs by severity.
 FOUND IN says where the Pkg search and the deep search found their
 name: `pkg` packages, `ctr` containers, `file` programs, libraries and
 directories, `proc` processes and their ports, `unit` systemd units,
-`img` ENV and files of containers and images. A deep search that the Pkg
-search does not cover shows with its name (`sshd: proc unit`, or
-`pkg | sshd: proc unit` next to a Pkg search); `not found`, `hints only`
-and `searching ...` as its result. The web view shows the same column.
+`img` ENV and files of containers and images. First the Pkg search, after
+`|` the deep search with its name: `pkg | sshd: proc unit` (without a Pkg
+search just `sshd: proc unit`); `not found`, `hints only` and
+`searching ...` as its result. The web view shows the same column.
 
 STATUS is the state of the scan (`FOUND`, `ERROR`, `STALE` ...). With a
 Pkg search it answers whether the searched name is on the host: `FOUND`

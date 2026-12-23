@@ -107,9 +107,9 @@ Search
                   name in a command line). The column FOUND IN says
                   where: pkg (packages), ctr (containers), file (programs,
                   libraries, directories), proc (processes, ports), unit
-                  (systemd), img (container/image ENV and files); a deep
-                  search the Pkg search does not cover with its name:
-                  'sshd: proc unit'
+                  (systemd), img (container/image ENV and files). First
+                  the Pkg search, after | the deep search with its name:
+                  'pkg | sshd: proc unit'
   F7              the same on all hosts of the target (tab 4 of every host);
                   deep search results are saved and shown again at the next
                   start (the last search of each host) until the next full
@@ -871,10 +871,12 @@ class App(object):
 
     def found_cell(self, r):
         """FOUND IN column of host r: where the Pkg search and the deep search
-        (F6/F7) found their name - 'pkg ctr file proc unit img'. A deep search
-        the Pkg search does not cover shows with its name: 'sshd: proc unit',
-        'pkg | sshd: proc unit'. -> (text, found): found = something was
-        found (green); ('', False) when there is nothing to say."""
+        (F6/F7) found their name - 'pkg ctr file proc unit img': the Pkg
+        search first, after '|' always the deep search with its name -
+        'pkg | sshd: proc unit', 'sshd: proc unit'. pkg of a deep search the
+        Pkg search covers is left out there (already on the left).
+        -> (text, found): found = something was found (green); ('', False)
+        when there is nothing to say."""
         if r.get("error"):
             return "", False
         kinds = set()
@@ -893,14 +895,14 @@ class App(object):
                 deep = "searching ..."
             elif row and not row.get("error"):
                 dk = self.found_kinds(row)
+                if "pkg" in kinds and self.deep_for(r) and dk - {"pkg"}:
+                    dk.discard("pkg")               # the same packages as on the left
                 if not dk:
                     deep = "hints only" if row.get("status") == "HINTS_ONLY" else "not found"
-                elif self.deep_for(r):
-                    kinds |= dk                     # the name of the Pkg search: one list
                 else:
                     deep = " ".join(k for k in self.FOUND_KINDS if k in dk)
                     found_deep = True
-            if deep and not self.deep_for(r):
+            if deep:
                 deep = "%s: %s" % (d["comp"], deep)
         out = " ".join(k for k in self.FOUND_KINDS if k in kinds)
         found = bool(kinds) or found_deep
