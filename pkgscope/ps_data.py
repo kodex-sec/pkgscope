@@ -390,3 +390,103 @@ def search_matcher(pat, lib=False):
         return lambda n: bool(n) and rx.match(n.lower()) is not None
     rx = re.compile(r"(^|[^a-z0-9])" + ("(lib)?" if lib else "") + re.escape(pat))
     return lambda n: bool(n) and rx.search(n.lower()) is not None
+
+
+# --- Shared values (memory) -------------------------------------------------------
+# Hosts of one fleet have mostly the same packages and therefore the same CVE
+# matches - but every host row and every CVE result came with copies of its
+# own: with 300 hosts about 1.8 GB. Equal values are kept once:
+#   findings  whole finding dicts ({"category", "location", "version", "pkg"})
+#             - they are never changed after the scan
+#   matches   whole match dicts, else their values. Changed afterwards only by
+#             _apply_severity (severity from the match's own fields - equal
+#             matches get the same) and _unpack_cve when loading (fills the
+#             texts in once, the next visit finds nothing to do)
+# The pool lives as long as the program; share_reset() starts a new one when
+# a result is loaded, so values of results that are gone do not pile up.
+
+_POOL = {}
+
+
+def share_reset():
+    _POOL.clear()
+
+
+def _share_str(v):
+    return _POOL.setdefault(v, v)
+
+
+def _share_list(v):
+    """A list of strings/numbers -> the one equal list kept (never changed
+    afterwards: matches are complete when shared)."""
+    try:
+        key = ("L",) + tuple(v)
+        got = _POOL.get(key)
+    except TypeError:               # not hashable inside: keep it
+        return v
+    if got is None:
+        got = _POOL.setdefault(key, [_share_str(x) if isinstance(x, str) else x for x in v])
+    return got
+
+
+def _share_finding(f):
+    if not isinstance(f, dict):
+        return f
+    try:
+        key = ("F",) + tuple(sorted((k, tuple(sorted(v.items())) if isinstance(v, dict) else v)
+                                    for k, v in f.items()))
+        got = _POOL.get(key)
+    except TypeError:               # a list or deeper dict inside: keep it
+        return f
+    if got is None:
+        new = {}
+        for k, v in f.items():
+            if isinstance(v, dict):
+                v = dict((_share_str(a), _share_str(b) if isinstance(b, str) else b) for a, b in v.items())
+            elif isinstance(v, str):
+                v = _share_str(v)
+            new[_share_str(k)] = v
+        got = _POOL.setdefault(key, new)
+    return got
+
+
+def _share_match(m):
+    """One CVE match -> the one equal match kept (values shared too)."""
+    for k, v in m.items():
+        if isinstance(v, str):
+            m[k] = _share_str(v)
+        elif isinstance(v, list):
+            m[k] = _share_list(v)
+    try:
+        key = ("M",) + tuple(sorted((k, tuple(v) if isinstance(v, list) else v) for k, v in m.items()))
+        return _POOL.setdefault(key, m)
+    except TypeError:
+        return m
+
+
+def share_hook(d):
+    """json.load(object_hook=...): shares while the result is read, so the
+    copies are never all in memory at the same time (a saved result of 300
+    hosts is hundreds of MB). Inner dicts come first: a finding gets its
+    "pkg" dict already decoded."""
+    if "category" in d and "location" in d:
+        return _share_finding(d)            # a finding
+    if "cve" in d and "scope" in d:
+        return _share_match(d)              # a CVE match
+    return d
+
+
+def share_row(row):
+    """Keep the findings of a host row once (in place) -> row."""
+    fs = row.get("findings") if isinstance(row, dict) else None
+    if fs:
+        row["findings"] = [_share_finding(f) for f in fs]
+    return row
+
+
+def share_cve(res):
+    """Keep the matches of a CVE result once (in place) -> res. After
+    _apply_severity, so that they equal the loaded ones."""
+    if (res or {}).get("matches"):
+        res["matches"] = [_share_match(m) for m in res["matches"]]
+    return res

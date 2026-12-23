@@ -1317,9 +1317,11 @@ class CveChecker(object):
                 log.exception("CVE check %s failed", row["minion"])
                 res = {"state": "error", "matches": [], "notes": ["CVE check failed: %s" % e], "ecos": [],
                    "checked": time.time()}
+            import ps_data
             with self.lock:
                 if gen == self.generation:
                     _apply_severity({row["minion"]: res}, self.sev_source)
+                    ps_data.share_cve(res)  # equal matches of the hosts kept once (memory)
                     self.results[row["minion"]] = res
                 self.active -= 1
                 last = self.active == 0 and self.q.empty()

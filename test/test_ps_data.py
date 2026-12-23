@@ -308,5 +308,51 @@ class ContainerEnv(unittest.TestCase):
         self.assertEqual(D.container_env({}), [])                  # scanned by an older check script
 
 
+class SharedValues(unittest.TestCase):
+    """Equal packages and CVE matches of the hosts are kept once (memory)."""
+
+    def setUp(self):
+        D.share_reset()
+
+    def test_findings_of_two_hosts_shared(self):
+        a = {"minion": "a", "findings": [pkg_finding("rpm", "bash", "5.2-1"), pkg_finding("rpm", "curl", "8.0-1")]}
+        b = {"minion": "b", "findings": [pkg_finding("rpm", "bash", "5.2-1"), pkg_finding("rpm", "curl", "8.0-2")]}
+        D.share_row(a)
+        D.share_row(b)
+        self.assertIs(a["findings"][0], b["findings"][0])           # same package and version
+        self.assertIsNot(a["findings"][1], b["findings"][1])        # other version
+        self.assertEqual(b["findings"][1]["pkg"]["evr"], "8.0-2")
+
+    def test_finding_with_a_list_is_kept(self):
+        f = {"category": "unit", "location": "x", "extra": [1, 2]}
+        self.assertIs(D.share_row({"findings": [f]})["findings"][0], f)
+
+    def test_matches_shared_and_severity_still_right(self):
+        r1 = {"matches": [match("CVE-1", ["rpm:bash 5.2-1"], severity="LOW", score=9.8)]}
+        r2 = {"matches": [match("CVE-1", ["rpm:bash 5.2-1"], severity="LOW", score=9.8)]}
+        res = {"a": r1, "b": r2}
+        D.apply_severity(res, "cvss")
+        D.share_cve(r1)
+        D.share_cve(r2)
+        self.assertIs(r1["matches"][0], r2["matches"][0])
+        # applying the severity again (switching the source) changes the shared
+        # match the same way for both hosts - and is the same as unshared
+        D.apply_severity(res, "distro")
+        self.assertEqual(r2["matches"][0]["severity"], "LOW")
+        D.apply_severity(res, "cvss")
+        self.assertEqual(r1["matches"][0]["severity"], "CRITICAL")
+
+    def test_json_hook_shares_while_reading(self):
+        import json
+        one = {"category": "package", "location": "rpm:bash", "pkg": {"mgr": "rpm", "name": "bash", "evr": "5.2-1"}}
+        m = {"cve": "CVE-1", "scope": "host", "packages": ["rpm:bash 5.2-1"], "t": 3}
+        text = json.dumps({"rows": {"a": {"findings": [one]}, "b": {"findings": [one]}},
+                           "cve": {"a": {"matches": [m]}, "b": {"matches": [dict(m)]}}})
+        d = json.loads(text, object_hook=D.share_hook)
+        self.assertIs(d["rows"]["a"]["findings"][0], d["rows"]["b"]["findings"][0])
+        self.assertIs(d["cve"]["a"]["matches"][0], d["cve"]["b"]["matches"][0])
+        self.assertEqual(d["rows"]["b"]["findings"][0], one)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import ps_config
+import ps_data
 from ps_log import log, activity, mem_text
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -188,6 +189,7 @@ class Run(object):
         self.by = {}                  # salt+ssh: hosts per connection {"Salt": n, "SSH": n}
 
     def add_row(self, row):
+        ps_data.share_row(row)          # equal packages of the hosts kept once (memory)
         with self.lock:
             self.rows[row["minion"]] = row
         if self.on_row:
@@ -1144,11 +1146,27 @@ def load_deep(cfg):
 def save_data(cfg, component, target, rows, cve_results, saved=None, keep_prev=False):
     """Write a result; it stays until the next scan of the same component and
     target replaces it. -> path"""
+    return write_data(cfg, prepare_data(component, target, rows, cve_results, saved, keep_prev))
+
+
+def prepare_data(component, target, rows, cve_results, saved=None, keep_prev=False):
+    """First half of save_data, fast (tens of ms for hundreds of hosts): a
+    copy of the result that later changes of the program do not touch -
+    write_data() can then write it in a thread (json.dump of tens of MB
+    takes seconds)."""
     log.info("saving %s / %s: %d hosts, memory %s", component, target, len(rows), mem_text())
     with activity("saving the result %s / %s" % (component, target)):
         cve, texts = _pack_cve(cve_results)
-    data = {"format": 2, "component": component, "target": target, "saved": saved or time.time(),
-            "rows": rows, "cve": cve, "cve_texts": texts}
+    rows = dict((m, dict(r) if isinstance(r, dict) else r) for m, r in (rows or {}).items())
+    return {"format": 2, "component": component, "target": target, "saved": saved or time.time(),
+            "rows": rows, "cve": cve, "cve_texts": texts, "_keep_prev": keep_prev}
+
+
+def write_data(cfg, data):
+    """Second half of save_data: write what prepare_data() made. -> path"""
+    data = dict(data)
+    keep_prev = data.pop("_keep_prev", False)
+    component, target = data["component"], data["target"]
     name = _result_name(component, target)
     err = None
     for d in results_dirs(cfg):
@@ -1201,8 +1219,11 @@ def load_results(cfg, component, target, prev=False):
     if not os.path.isfile(path):
         return None
     t0 = time.time()
+    ps_data.share_reset()
     with open(path) as fh:
-        data = json.load(fh)
+        # equal packages and CVE values of the hosts kept once, already while
+        # reading (memory: hundreds of MB with hundreds of hosts)
+        data = json.load(fh, object_hook=ps_data.share_hook)
     _unpack_cve(data.get("cve"), data.pop("cve_texts", None))
     for r in (data.get("rows") or {}).values():     # saved before os_name(): RHEL 7 without version
         if isinstance(r, dict) and r.get("os"):

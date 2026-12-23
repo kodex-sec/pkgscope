@@ -107,6 +107,41 @@ Supported servers: RHEL, Rocky, Alma, CentOS, Debian, Ubuntu, SLES,
 openSUSE (bash, rpm or dpkg). The UI runs on Linux or macOS with Python 3.6
 or newer, standard library only.
 
+### Requirements
+
+Memory and disk grow with the number of hosts. Measured with copies of
+three real hosts (700 to 1600 packages, up to 4 containers each, with
+their CVEs), a third of the package versions changed on each copy:
+
+| Hosts | pkgscope (console) | result file | disk (result + `.prev`) |
+|------:|-------------------:|------------:|------------------------:|
+| 100   | about 0.3 GB       | 90 MB       | 180 MB                  |
+| 200   | about 0.5 GB       | 180 MB      | 360 MB                  |
+| 300   | about 0.7 GB       | 270 MB      | 540 MB                  |
+
+Packages and CVE matches that several hosts have alike are kept in memory
+once. The more alike the hosts (same distribution, same update state), the
+less they need; hosts that have little in common need up to about 2.5
+times the figures above. Hosts with many containers or images need more.
+
+On top of that:
+
+- **New full scan**: the shown result and the new one are in memory at
+  the same time for a while - plan for up to twice the console figure.
+- **Web view** (`--web`): a process of its own that loads the same
+  result - as much again.
+- **CVE check**: worker processes of about 100 MB each (up to 250 MB
+  while the cache is built), 2 per core. pkgscope starts at most as many
+  as fit into half of the free memory and ends them when the check is
+  done.
+- **CVE cache** (`cache/`): grows with the distributions and their
+  packages, not with the hosts - about 60 MB for Debian 13, Rocky 9 and
+  Rocky 10.
+
+So for 300 hosts: about 2 GB of free memory for the console with a full
+scan and the CVE check, about 3 GB with the web view running too; 100
+hosts get by with about 1 GB.
+
 ## Quick start
 
 **Try it first - no servers needed.** `--demo` opens an anonymized scan of

@@ -1043,6 +1043,10 @@ class App(object):
         prev_rows = self.rows() if same else {}
         prev_cve = self.checker.export() if same else {}
         self.checker.reset()
+        if comp == "*":
+            # a new full scan replaces the shown result: the pool of shared
+            # values starts anew, so those of the old one do not pile up
+            ps_data.share_reset()
         run = ps_backend.Run(comp, tgt)
 
         def on_row(row, comp=comp):
@@ -1318,13 +1322,20 @@ class App(object):
             # loaded result with fresh CVE data: save it (packages unchanged)
             self.loaded_dirty = False
             d = self.loaded
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(d.get("saved", 0)))
             try:
-                ps_backend.save_data(self.cfg, d.get("component", "*"), d.get("target", "*"), d.get("rows", {}),
-                                     self.checker.export(), saved=d.get("saved"))
-                self.message("CVE data updated and saved (scan from %s)"
-                             % time.strftime("%Y-%m-%d %H:%M", time.localtime(d.get("saved", 0))))
+                data = ps_backend.prepare_data(d.get("component", "*"), d.get("target", "*"), d.get("rows", {}),
+                                               self.checker.export(), saved=d.get("saved"))
             except Exception as e:
                 self.message("Saving the CVE data failed: %s" % e, True)
+                return
+
+            def done(path, e):
+                if e:
+                    self.message("Saving the CVE data failed: %s" % e, True)
+                else:
+                    self.message("CVE data updated and saved (scan from %s)" % when)
+            self.save_in_background(data, done)
             return
         if not run or run.state in ("starting", "running") or self.saved_run is run or self.checker.busy():
             return
@@ -1336,14 +1347,57 @@ class App(object):
             return
         old = ps_backend.old_scripts_text(run.snapshot(), ps_backend.local_script_version(self.cfg))
         self.save_error = None
+        summary = self.run_summary(run)
         try:
-            path = ps_backend.save_results(self.cfg, run, self.checker.export())
-            # red when hosts ran an old check script: easy to miss otherwise
-            self.message("%s - result saved: %s%s" % (self.run_summary(run), ps_config.short_path(path),
-                                                       (" - " + old) if old else ""), bool(old))
+            # a new full scan: the one it replaces is kept as .prev (key L
+            # loads it); not for the rescan of one host
+            data = ps_backend.prepare_data(run.component, run.target, run.snapshot(), self.checker.export(),
+                                           keep_prev=not getattr(run, "rescan", None))
         except Exception as e:
             self.save_error = e
-            self.message("%s - saving failed: %s" % (self.run_summary(run), e), True)
+            self.message("%s - saving failed: %s" % (summary, e), True)
+            return
+
+        def done(path, e):
+            if e:
+                self.save_error = e
+                self.message("%s - saving failed: %s" % (summary, e), True)
+            else:
+                # red when hosts ran an old check script: easy to miss otherwise
+                self.message("%s - result saved: %s%s" % (summary, ps_config.short_path(path),
+                                                           (" - " + old) if old else ""), bool(old))
+        self.message("%s - saving the result ..." % summary)
+        self.save_in_background(data, done)
+
+    def save_in_background(self, data, done):
+        """Write a result (ps_backend.prepare_data) in a thread: with hundreds
+        of hosts json.dump takes seconds, the screen stayed frozen for that
+        long. One write at a time, in order; done(path, error) reports it.
+        'q' waits for it (wait_for_saves)."""
+        lock = self.__dict__.setdefault("_save_lock", threading.Lock())
+
+        def run():
+            with lock:
+                try:
+                    path, err = ps_backend.write_data(self.cfg, data), None
+                except Exception as e:
+                    path, err = None, e
+            done(path, err)
+        t = threading.Thread(target=run, name="save")       # not a daemon: the program waits for it at exit
+        self.__dict__.setdefault("_saves", []).append(t)
+        t.start()
+
+    def wait_for_saves(self):
+        """Before quitting: let a result that is being written finish."""
+        saves = [t for t in self.__dict__.get("_saves", []) if t.is_alive()]
+        if saves:
+            self.message("Saving the result ...")
+            try:
+                self.draw()
+            except Exception:
+                pass
+            for t in saves:
+                t.join()
 
     def export_csv(self, path):
         path = os.path.expanduser(path.strip())
@@ -3619,6 +3673,7 @@ class App(object):
             for d in list(self.deep.values()):
                 if d.get("run"):
                     d["run"].cancel()
+            self.wait_for_saves()
             return False
         # less-like keys in the detail table: / n N search, gg top, G bottom
         if self.focus in ("detail", "table") and k == "/":
