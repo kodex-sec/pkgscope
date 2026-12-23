@@ -38,6 +38,8 @@ a.btn:hover, button:hover { border-color: var(--accent); }
                         background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
 .bar input[type=text]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .bar input[type=text].pending { border-color: var(--med); border-style: dashed; }
+#osv { font-size: 13px; color: var(--muted); white-space: nowrap; margin-left: -8px; }
+#osv b { font-size: 15px; } #osv .yes { color: var(--ok); } #osv .no { color: var(--err); }
 .bar .enter { font-size: 12px; color: var(--med); }
 body.busy #status::before { content: "searching ...  "; color: var(--accent); font-weight: 600; }
 body.busy .tablebox, body.busy .detail { opacity: .55; }
@@ -99,6 +101,7 @@ dialog a { color: var(--accent); }
   <label title="php: a word starts with it; php* / *php / pyth?n: pattern; httpd,apache2: one of them">Pkg <input type="text" id="pkg" placeholder="*" spellcheck="false"></label>
   <label title="host names in the loaded scan: web, web*, *01, several separated by comma">Target <input type="text" id="target" placeholder="*" spellcheck="false"></label>
   <label title="CVE or advisory ID: CVE-2026-1234, 2026-1234, RHSA-2026:, CVE-2026-*; several separated by comma; kev = exploited in the wild (CISA KEV)">CVE <input type="text" id="cve" placeholder="*" spellcheck="false"></label>
+  <span id="osv" hidden></span>
   <label>Severity <select id="sev"></select></label>
   <label>Distro <select id="distro"></select></label>
   <label>Sort <select id="sort"></select></label>
@@ -215,6 +218,27 @@ function showError(msg) {
   $("error").textContent = msg || "";
 }
 
+// Is the CVE ID of the CVE field known at OSV (also when no host has it)?
+// The server looks it up once in the background: ask again until it answers.
+let osvTimer = null;
+function showOsv(o) {
+  const el = $("osv");
+  clearTimeout(osvTimer);
+  el.hidden = !o.state;
+  if (!o.state) return;
+  const M = { running: ["…", "", "asking OSV ..."],
+              known: ["\u2714", "yes", "found on osv.dev"],
+              unknown: ["\u2718", "no", "not on osv.dev - unknown to OSV (yet)"],
+              error: ["?", "no", "OSV lookup failed - asked again in a minute"] }[o.state];
+  el.textContent = "OSV ";
+  const b = document.createElement("b");
+  b.textContent = M[0];
+  if (M[1]) b.className = M[1];
+  el.append(b);
+  el.title = o.cve + ": " + M[2];
+  if (o.state === "running") osvTimer = setTimeout(loadState, 1500);
+}
+
 async function loadState() {
   // only the newest search shows its result (an older, slower answer is dropped)
   const seq = ++S.seq;
@@ -240,6 +264,7 @@ async function loadState() {
     ? `full scan of '${L.target}' from ${L.saved} - ${L.hosts} hosts, ${L.mb} MB (${L.file})`
     : "no saved result loaded";
   $("status").textContent = st.status.join("  |  ");
+  showOsv(st.osv || {});
   $("pkghead").textContent = st.pkg_head;
   document.querySelectorAll("th[data-sort]").forEach((th) =>
     th.classList.toggle("sorted", th.dataset.sort === $("sort").value));

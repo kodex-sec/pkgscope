@@ -128,9 +128,9 @@ Search
                   KEV catalog) - marked KEV in the table and the CVE tab,
                   shown at any severity.
                   A single CVE ID (CVE-2026-1234 or just 2026-1234) is
-                  also looked up at OSV: the title bar shows 'found on
-                  osv.dev' (known, even if no host has it) or 'not on
-                  osv.dev' next to the filter.
+                  also looked up at OSV: next to the filter the title bar
+                  shows OSV with a green check mark (known, even if no
+                  host has it) or a red cross (not known to OSV).
                   * or empty = everything. All three fields start with *;
                   the first character typed replaces it, a field left
                   empty shows * again.
@@ -408,6 +408,7 @@ class App(object):
         a["err"] = curses.A_BOLD
         a["tab"] = curses.A_NORMAL
         a["tab_f"] = curses.A_REVERSE | curses.A_BOLD
+        a["osv_ok"] = a["osv_no"] = a["title"]
         for s in SEV_RANK:
             a[s] = curses.A_NORMAL
         a["CRITICAL"] = curses.A_BOLD
@@ -433,6 +434,9 @@ class App(object):
             ("field_f", curses.COLOR_BLACK, curses.COLOR_YELLOW, 0),
             ("tab_f", curses.COLOR_WHITE, curses.COLOR_BLUE, curses.A_BOLD),
             ("head", curses.COLOR_CYAN, bg, curses.A_BOLD),
+            # OSV check mark / cross in the title bar (blue)
+            ("osv_ok", curses.COLOR_GREEN, curses.COLOR_BLUE, curses.A_BOLD),
+            ("osv_no", curses.COLOR_RED, curses.COLOR_BLUE, curses.A_BOLD),
         ]
         for i, (name, fg, b, extra) in enumerate(pairs, 1):
             try:
@@ -583,34 +587,45 @@ class App(object):
         t = self.filter.applied.strip()
         return "" if t in ("", "*") else t.lower()
 
-    def osv_badge(self):
-        """Title bar after the CVE filter: is the one CVE ID searched for known
-        at OSV - also when no host has it? Looked up once per ID in a thread
-        (same lookup as the CVE list F4); '' for any other filter."""
+    def osv_state(self):
+        """Is the one CVE ID of the CVE filter known at OSV - also when no
+        host has it? -> (CVE ID, "running" | "known" | "unknown" | "error"),
+        ("", "") for any other filter. Looked up once per ID in a thread (same
+        lookup as the CVE list F4); shown in the title bar and the web view."""
         cve = self.filter.applied.strip().upper()
         if re.match(r"^\d{4}-\d{4,}$", cve):
             cve = "CVE-" + cve              # 2026-127227 -> CVE-2026-127227
         if not ps_data.CVE_ID_RE.match(cve) or not self.cfg.get("use_osv", True):
-            return ""
+            return "", ""
         lk = self.osv_known.get(cve)
+        if lk is not None and lk["state"] == "error" and time.time() - lk.get("t", 0) > 60:
+            lk = None                       # failed: asked again after a minute (or with Enter)
         if lk is None:
             lk = self.osv_known[cve] = {"state": "running"}
 
             def run():
                 try:
                     res = self.checker.osv.lookup_cve(cve)
-                    res["state"] = "done"
-                except Exception as e:      # network, proxy ... - asked again with the next Enter
-                    res = {"state": "error", "error": str(e)[:200]}
+                    res["state"] = "known" if res.get("known") else "unknown"
+                except Exception as e:      # network, proxy ...
+                    res = {"state": "error", "error": str(e)[:200], "t": time.time()}
                 self.osv_known[cve] = res
             t = threading.Thread(target=run)
             t.daemon = True
             t.start()
-        if lk["state"] == "running":
-            return "osv.dev ..."
-        if lk["state"] == "error":
-            return "osv.dev: lookup failed"
-        return "found on osv.dev" if lk["known"] else "not on osv.dev"
+        return cve, lk["state"]
+
+    def osv_badge(self):
+        """Title bar after the CVE filter: [(text, attr)] - OSV with a green
+        check mark (known), a red cross (unknown), ? (lookup failed)."""
+        st = self.osv_state()[1]
+        if not st:
+            return []
+        mark = {"running": ("...", self.A["title"]),
+                "known": ("ok" if self.ascii else "\u2714", self.A["osv_ok"]),
+                "unknown": ("no" if self.ascii else "\u2718", self.A["osv_no"]),
+                "error": ("?", self.A["osv_no"])}[st]
+        return [(" OSV ", self.A["title"] | curses.A_BOLD), (mark[0] + " ", mark[1])]
 
     @staticmethod
     def cve_hit(m, f):
@@ -1451,21 +1466,19 @@ class App(object):
         clock = time.strftime("%Y-%m-%d %H:%M") + " "
         label = " CVE Filter: "
         badge = self.osv_badge()
-        badge = (" " + badge + " ") if badge else ""
+        bw = sum(len(t) for t, _ in badge)
         # room for the filter next to the OSV badge and the clock; narrow: the clock goes first, then the badge
-        fw = min(24, W - x - len(label) - 1 - len(clock) - len(badge))
+        fw = min(24, W - x - len(label) - 1 - len(clock) - bw)
         show_clock = fw >= 8
         if not show_clock:
-            fw = min(24, W - x - len(label) - 1 - len(badge))
+            fw = min(24, W - x - len(label) - 1 - bw)
             if fw < 8:
-                badge = ""
+                badge = []
                 fw = max(8, min(24, W - x - len(label)))
         xb = self.draw_field(0, x, label, self.filter, fw, "filter")
-        if badge:
-            a = self.A["title"] | curses.A_BOLD
-            if "found" in badge:
-                a = self.A["ok"] | curses.A_REVERSE
-            self.put(0, xb, badge, a)
+        for t, a in badge:
+            self.put(0, xb, t, a)
+            xb += len(t)
         if show_clock:
             self.put(0, W - len(clock), clock, self.A["title"] | curses.A_BOLD)
 

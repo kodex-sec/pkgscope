@@ -223,6 +223,7 @@ class Web(object):
                        "hosts": len(v.rows())},
             "error": self.error,
             "status": status,
+            "osv": dict(zip(("cve", "state"), v.osv_state())),     # CVE filter known at OSV?
             "rows": out,
             "options": {"sev": [[n, lvl] for n, lvl in pk.MIN_SEV], "distro": [n for n, _ in pk.DISTROS],
                         "sort": pk.SORTS, "cvesort": pk.CVE_SORTS, "tabs": pk.TABS},
