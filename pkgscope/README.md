@@ -19,15 +19,17 @@ distribution against known CVEs. For an overview see the
    packages), the tabs only their packages, containers and CVEs. Empty or
    `*` shows everything.
 3. **Rescan** - `R`/`F5` scans the target again (full scan), `r` only the selected host.
-4. **Deep search** - searches for the Pkg name itself, also in files,
-   processes, systemd units and container ENV/layers (software that is not a
-   package, e.g. in /opt). `F6` searches only the selected host: the result
+4. **Deep search** - searches for a name itself, also in files, processes,
+   systemd units and container ENV/layers (software that is not a package,
+   e.g. in /opt). `F6`/`F7` ask for the name (offered: the Pkg search); the
+   Pkg search stays as it is, so Pkg `openssh` and a deep search for `sshd`
+   work side by side. `F6` searches only the selected host: the result
    is shown in tab 4 (files/processes), the full scan stays in the table.
    `F7` does the same on all hosts of the target. The last deep search of
    every host is saved (`results/deep-searches.json`) and shown again at the
    next start, until a new full scan (`R`) or rescan (`r`) of the host
    returns - then it is removed (a host that does not respond keeps it).
-   `X` deletes it without a new scan (selected host or all hosts).
+   `X` deletes them without a new scan (all hosts, or `h`: the selected one).
    Software found this way is not covered by the CVE check.
 5. **Export** - `E` writes the package list (as in tabs 2 and 3), `e` the CVEs.
 
@@ -43,10 +45,19 @@ distribution against known CVEs. For an overview see the
  HIGH       8.1  CVE-2025-13837   3.12.13-2.el10_2        rpm:python3       Important: ...
 ```
 
-The host table shows per host: OS, STATUS, CONTAINERS (running
+The host table shows per host: OS, STATUS, FOUND IN (only after a
+search, see below), CONTAINERS (running
 containers, `+n stopped` for stopped ones that are listed but not read,
 `-` none), PACKAGES (number of packages, with a Pkg search the matching
 versions) and the CVEs by severity.
+
+FOUND IN says where the Pkg search and the deep search found their
+name: `pkg` packages, `ctr` containers, `file` programs, libraries and
+directories, `proc` processes and their ports, `unit` systemd units,
+`img` ENV and files of containers and images. A deep search that the Pkg
+search does not cover shows with its name (`sshd: proc unit`, or
+`pkg | sshd: proc unit` next to a Pkg search); `not found`, `hints only`
+and `searching ...` as its result. The web view shows the same column.
 
 STATUS is the state of the scan (`FOUND`, `ERROR`, `STALE` ...). With a
 Pkg search it answers whether the searched name is on the host: `FOUND`
@@ -424,7 +435,7 @@ The UI says "host" for both backends; with Salt a host is a minion.
 | Key | Function |
 |---|---|
 | `K` | exploited CVEs: every CVE of all hosts that is in the CISA KEV catalog (exploited in the wild), with the date it was added, hosts and packages - the CVE list (`F4`) filtered to `kev` |
-| `p` `t` `f` | enter Pkg / target / CVE filter (`F2` also enters Pkg). All three start with `*` (= everything); the first character typed replaces it; a field left empty shows `*` again. All three search the same way: without `*`/`?` a word of the name starts with the text (`len` finds `lenovo01`, `ovo` does not); with `*`/`?` a pattern from the start of the name, more may follow (`*ovo` and `*ov` find `lenovo01`). Pkg: a name (`php` also finds `php8.2-fpm`, `libphp`), a pattern (`php*`, `*php`, `pyth?n` = one character), several separated by comma or space (`httpd,apache2` - one of them is enough, for a package named differently on different distributions) or `*` alone for all packages; the deep search (`F6`/`F7`) takes one name at a time. Target: globs (`pod*`, `web?1`), several separated by comma or space (`web*,db01`), `L@a,b`; with Salt also compound targets |
+| `p` `t` `f` | enter Pkg / target / CVE filter (`F2` also enters Pkg). All three start with `*` (= everything); the first character typed replaces it; a field left empty shows `*` again. All three search the same way: without `*`/`?` a word of the name starts with the text (`len` finds `lenovo01`, `ovo` does not); with `*`/`?` a pattern from the start of the name, more may follow (`*ovo` and `*ov` find `lenovo01`). Pkg: a name (`php` also finds `php8.2-fpm`, `libphp`), a pattern (`php*`, `*php`, `pyth?n` = one character), several separated by comma or space (`httpd,apache2` - one of them is enough, for a package named differently on different distributions) or `*` alone for all packages; the deep search (`F6`/`F7`) asks for its own name, one at a time. Target: globs (`pod*`, `web?1`), several separated by comma or space (`web*,db01`), `L@a,b`; with Salt also compound targets |
 | `f` CVE filter | shows only the hosts with a CVE whose ID or advisory ID matches the text - e.g. `CVE-2026-1234`, `2026-1234`, `RHSA-2026:`, `DSA-5` - and everywhere only these CVEs: the CVE counts in the host table and all tabs below (at any severity; in the packages tab `v` hides the unaffected packages). With a Pkg search only its CVEs count. Patterns: `CVE-2026-*`, `CVE-2026-1185?`; several terms separated by comma (one of them is enough); `*` or empty = no filter. No new scan. The status line shows `CVE filter 'x': n of m hosts` |
 | `F4` CVE list | all CVEs of the shown result at any severity, with severity, CVSS, number of hosts, package and summary. Typing filters (ID, package, text), Space selects (several), Ctrl-A selects or clears all shown, Ctrl-N clears the whole selection; Enter applies the selection as CVE filter - with nothing selected it removes the CVE filter. A full CVE ID that is in no result: Enter looks it up at OSV - whether it is known and which Debian, Ubuntu or Alpine packages it names (fixed in / no fix yet). Red Hat, Rocky, Alma and SUSE publish advisories that cannot be looked up by CVE ID |
 | `F3` / `T` | select hosts from a list, applied as `L@…` target (nothing or everything selected: target `*`) |
@@ -444,9 +455,9 @@ The UI says "host" for both backends; with Salt a host is a minion.
 | `e` | export the CVEs of the shown hosts as CSV (one line per host and CVE; `severity` as shown, `cvss` and, in the last column, `distro_severity`, the distribution's own rating) |
 | `E` | export the packages of the shown hosts as CSV, as in tabs 2 and 3 (search, filter and `v` apply): host, os, scope, container, image, manager, package, version, source package, CVEs, top severity, update to |
 | Enter (in Pkg/target/CVE filter) | Pkg: search in the full scan of the target (no new scan); target: filters the shown hosts (`len` or `*ovo` finds `lenovo01`; `L@` lists match exact names) and only loads the saved full scan of the target, or scans it once, if the shown scan does not contain it (e.g. it was a scan of `web*` only); CVE filter: applies it. Typing alone does not search - the status line says so, Esc undoes it |
-| `F6` | deep search for the Pkg name on the selected host only (files, processes, systemd units, container ENV/layers) - shown in tab 4, the full scan stays |
-| `F7` | deep search for the Pkg name on all hosts of the target - shown in tab 4 of every host, the full scan stays; the last deep search of each host is saved |
-| `X` | delete deep search results without a new scan: of the selected host (`y`) or of all hosts (`a`); the full scan stays |
+| `F6` | deep search on the selected host only (files, processes, systemd units, container ENV/layers): asks for the name - offered is the one of tab 4 or the Pkg search, typing replaces it; the Pkg search stays. Shown in tab 4, the full scan stays |
+| `F7` | the same on all hosts of the target - shown in tab 4 of every host, the full scan stays; the last deep search of each host is saved |
+| `X` | delete deep search results without a new scan: of all hosts (`y`/Enter) or only of the selected host (`h`); the full scan stays |
 | `R` / `F5` | new full scan of the target (replaces the saved result) |
 | `S` | settings page, saved in `~/.config/pkgscope/config.json` - **Connection**: salt, ssh, local or fake, hosts file, Salt command, check script in the Salt file server, ssh command with options (chosen at the first start, changed here); **Containers**: check containers, look into them (exec), rootless containers of the users; **Deep search**: call found programs with `--version`, processes to skip when only their arguments match (patterns; default: Salt commands and the jobs they run - `ps aux | grep php` sent by Salt is no finding; changed lists need check script 1.7.2), search image layers, file search on/off, whole file system, which directories (defaults can be switched off, own paths added), network file systems (NFS, CIFS, sshfs) on/off; **Limits**: timeout per host, per command, of the file search, ssh hosts in parallel, Salt batch size; **Display**: severity, vulnerable only, sort order, sort order of the CVE tab, target at start, how long messages stay above the key list (default 5 s) - applied at once; **CVE check**: automatically after a scan on/off; **CVE sources**: OSV on/off, OSV API URL, NVD on/off, NVD API URL, NVD API key, proxy, timeout per query, cache hours (from the next start; the URLs are the only internet addresses pkgscope contacts); **Storage**: scan results and CVE cache directories. Options given on the command line (`--backend`, `--no-cve` ...) apply to that run only and are not saved from this page. Space/Enter changes a line, `s` saves, `r` resets everything to the defaults |
 | `l` | load the saved result for component and target |

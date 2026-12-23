@@ -94,20 +94,28 @@ Search
                   same package under different names). Shows the
                   hosts with matching packages or containers and only their
                   packages and CVEs. Empty or * = everything
-  F6              deep search for the Pkg name on the selected host only:
-                  files, programs, processes, systemd units, container
-                  ENV/files - shown in tab 4. STATUS then shows the result;
-                  hosts where neither the packages nor the deep search found
-                  the name are hidden (NOT_FOUND, and HINTS_ONLY: only weak
-                  hints such as the name in a command line). The result
-                  also counts for Pkg searches that cover the name
-                  (ghostscript: also ghostscrip*, ghostscrip, *script)
+  F6              deep search on the selected host only: asks for the name
+                  (offered: the one of tab 4 or the Pkg search; typing
+                  replaces it) - the Pkg search stays, e.g. Pkg openssh
+                  and a deep search for sshd. Searches files, programs,
+                  processes, systemd units, container ENV/files - shown
+                  in tab 4. A Pkg search that covers the name (ghostscript:
+                  also ghostscrip*, ghostscrip, *script) counts the result:
+                  STATUS shows it, and hosts where neither the packages
+                  nor the deep search found the name are hidden
+                  (NOT_FOUND, and HINTS_ONLY: only weak hints such as the
+                  name in a command line). The column FOUND IN says
+                  where: pkg (packages), ctr (containers), file (programs,
+                  libraries, directories), proc (processes, ports), unit
+                  (systemd), img (container/image ENV and files); a deep
+                  search the Pkg search does not cover with its name:
+                  'sshd: proc unit'
   F7              the same on all hosts of the target (tab 4 of every host);
                   deep search results are saved and shown again at the next
                   start (the last search of each host) until the next full
                   scan (R) or rescan (r) of the host
-  X               delete deep search results without a new scan: of the
-                  selected host (y) or of all hosts (a)
+  X               delete deep search results without a new scan: of all
+                  hosts (y / Enter) or only of the selected host (h)
   t               enter target: globs (*, pod*, web?1), several separated by
                   comma or space (web*,db01), L@a,b; with Salt also compound
                   targets (G@os_family:Debian). Enter filters the shown
@@ -360,6 +368,7 @@ class App(object):
             self.deep = {}
         self.deep_dirty = False
         self.last_host = None       # last selected host (F6 after the Pkg search hid it)
+        self.last_deep = ""         # name of the last deep search (offered by F6/F7)
         self.last_g = 0             # time of the last 'g' (for 'gg')
         self.quit_armed = 0
         self.saved_run = None
@@ -838,6 +847,67 @@ class App(object):
             return None
         return d if d["comp"] == v or self._matcher(v)(d["comp"]) else None
 
+    # FOUND IN column: where the name was found - finding category -> kind
+    FOUND_KINDS = ["pkg", "ctr", "file", "proc", "unit", "img"]
+    FOUND_CAT = {"file_bin": "file", "file_lib": "file", "file_dir": "file", "file_link": "file",
+                 "alternatives": "file", "snap": "file", "flatpak": "file",
+                 "process": "proc", "process_lib": "proc", "listen_port": "proc",
+                 "unit": "unit",
+                 "container": "ctr", "cri_container": "ctr", "container_exec": "ctr", "container_def": "ctr",
+                 "container_env": "img", "container_files": "img", "image": "img", "cri_image": "img",
+                 "image_env": "img", "image_files": "img"}
+
+    def found_kinds(self, row):
+        """Kinds (FOUND_KINDS) of the findings of a deep search result.
+        Weak hints (the name only in a command line: process_args) count not."""
+        out = set()
+        for f in (row or {}).get("findings") or []:
+            cat = f.get("category", "")
+            if f.get("pkg") or cat in ("package", "package_related"):
+                out.add("pkg")
+            elif cat in self.FOUND_CAT:
+                out.add(self.FOUND_CAT[cat])
+        return out
+
+    def found_cell(self, r):
+        """FOUND IN column of host r: where the Pkg search and the deep search
+        (F6/F7) found their name - 'pkg ctr file proc unit img'. A deep search
+        the Pkg search does not cover shows with its name: 'sshd: proc unit',
+        'pkg | sshd: proc unit'. -> (text, found): found = something was
+        found (green); ('', False) when there is nothing to say."""
+        if r.get("error"):
+            return "", False
+        kinds = set()
+        v = self.view()
+        vm = self.view_match(r) if v else None
+        if vm:
+            if vm[0]:
+                kinds.add("pkg")
+            if vm[1]:
+                kinds.add("ctr")
+        d = self.deep.get(r["minion"])
+        deep, found_deep = "", False
+        if d and d.get("comp"):
+            run, row = d.get("run"), d.get("row")
+            if not row and run and run.state in ("starting", "running"):
+                deep = "searching ..."
+            elif row and not row.get("error"):
+                dk = self.found_kinds(row)
+                if not dk:
+                    deep = "hints only" if row.get("status") == "HINTS_ONLY" else "not found"
+                elif self.deep_for(r):
+                    kinds |= dk                     # the name of the Pkg search: one list
+                else:
+                    deep = " ".join(k for k in self.FOUND_KINDS if k in dk)
+                    found_deep = True
+            if deep and not self.deep_for(r):
+                deep = "%s: %s" % (d["comp"], deep)
+        out = " ".join(k for k in self.FOUND_KINDS if k in kinds)
+        found = bool(kinds) or found_deep
+        if deep and kinds:
+            return out + " | " + deep, found
+        return out or deep, found
+
     def row_status(self, r):
         """STATUS of a host. With a Pkg search: the result for the searched
         name - the full scan says FOUND on every host (it found packages),
@@ -1130,8 +1200,7 @@ class App(object):
             when = " of %s" % time.strftime("%Y-%m-%d %H:%M", time.localtime(self.loaded.get("saved", 0)))
         v = self.view()
         if v:
-            deep = ("F6/F7: deep search for '%s' (host/all)" % v) if "," not in v else \
-                "F6/F7: one name only"
+            deep = "F6/F7: deep search (host/all)"
             self.message("%d of %d hosts have packages or containers matching '%s' (full scan%s) - "
                          "R/F5: new full scan, %s" % (len(self.visible()), len(self.rows()), v, when, deep))
         else:
@@ -1766,10 +1835,13 @@ class App(object):
         w_st = 10
         w_cve = 22
         w_ctr = max(10, max([0] + [len(ps_data.container_cell(r)) for r in rows]))
-        w_ver = max(10, W - (w_min + w_os + w_st + w_ctr + w_cve + 11))
+        found = dict((r["minion"], self.found_cell(r)) for r in rows)
+        # FOUND IN only when something was searched (Pkg search or a deep search)
+        w_fnd = min(32, max([8] + [len(t) for t, _ in found.values()])) if any(t for t, _ in found.values()) else 0
+        w_ver = max(10, W - (w_min + w_os + w_st + w_ctr + w_cve + 11 + (w_fnd + 2 if w_fnd else 0)))
         ver_head = "PACKAGES" if self.component() == "*" else "VERSIONS"
-        cols = [("TARGET", w_min), ("OS", w_os), ("STATUS", w_st), ("CONTAINERS", w_ctr), (ver_head, w_ver),
-                ("CVEs  (C/H/M/L)", w_cve)]
+        cols = [("TARGET", w_min), ("OS", w_os), ("STATUS", w_st)] + ([("FOUND IN", w_fnd)] if w_fnd else []) + \
+               [("CONTAINERS", w_ctr), (ver_head, w_ver), ("CVEs  (C/H/M/L)", w_cve)]
         x = 1
         for name, w in cols:
             self.put(y, x, name.ljust(w), self.A["head"], w)
@@ -1796,7 +1868,10 @@ class App(object):
             ver = self.version_str(r, bare=True) if not r.get("error") else r["error"]
             cell, cattr = self.cve_cell(r["minion"])
             ctr = ps_data.container_cell(r) if not r.get("error") else ""
-            vals = [(r["minion"], base), (r.get("os", ""), base), (st, base if selected else st_attr),
+            fnd, fnd_ok = found[r["minion"]]
+            fnd_attr = self.A["ok"] if fnd_ok else self.A["dim"]
+            vals = [(r["minion"], base), (r.get("os", ""), base), (st, base if selected else st_attr)] + \
+                ([(fnd or "-", base if selected else fnd_attr)] if w_fnd else []) + [
                     (ctr, base if selected or ctr != "-" else self.A["dim"]), (ver, base), (cell, base if selected and self.focus == "table" else cattr)]
             x = 1
             for (v, a), (_, w) in zip(vals, cols):
@@ -2285,6 +2360,42 @@ class App(object):
     ]
     FP_SKIP = ("container", "image", "cri_container", "cri_image", "container_def", "container_exec")
 
+    def deep_name_default(self):
+        """Name offered by F6/F7: the deep search shown in tab 4, else the Pkg
+        search (one name), else the last deep search of the host or at all."""
+        m = self.selected_name() or self.last_host
+        d = self.deep.get(m) or {}
+        comp = self.comp.applied.strip()
+        if self.tab == 3 and d.get("comp"):
+            return d["comp"]
+        if comp not in ("", "*") and len(pkg_terms(comp) or []) == 1:
+            return comp
+        return d.get("comp") or self.last_deep or ""
+
+    def ask_deep_search(self, all_hosts=False):
+        """F6/F7: the name to search for, in a field of its own - the Pkg
+        search stays as it is (search processes for sshd while Pkg shows
+        openssh). Offered: see deep_name_default(); typing replaces it."""
+        if self.demo_off("the deep search"):
+            return
+        if all_hosts:
+            where = "all %d hosts of '%s' (F7)" % (len(self.rows()), self.data_target() or self.target.text.strip() or "*")
+        else:
+            m = self.selected_name() or (self.last_host if self.last_host in self.rows() else None)
+            if not m:
+                self.message("No host selected - F7 searches all hosts of the target", True)
+                return
+            where = "'%s' (F6)" % m
+
+        def go(text):
+            text = text.strip()
+            if text in ("", "*"):
+                self.message("Deep search: no name entered - nothing started")
+                return
+            self.deep_search(text, all_hosts=all_hosts)
+        self.prompt = {"title": "Deep search on %s - files, processes, units, containers, images" % where,
+                       "edit": LineEdit(self.deep_name_default()), "cb": go, "replace": True}
+
     def deep_search(self, comp, all_hosts=False):
         """F6: deep search for comp on the selected host; F7: on all hosts of
         the target. A run of its own next to the shown full scan: the results
@@ -2294,11 +2405,12 @@ class App(object):
         terms = pkg_terms(comp)
         if terms and len(terms) > 1:
             # one deep search result per host: several names would replace each other
-            self.message("The deep search (F6/F7) takes one name at a time - enter one of: %s" % ", ".join(terms), True)
+            self.message("The deep search (F6/F7) takes one name at a time - not: %s" % ", ".join(terms), True)
             return
         if not NAME_RE.match(comp) or comp == "*":
-            self.message("Invalid Pkg name (allowed: A-Z a-z 0-9 . _ + -, patterns such as php* or *php*)", True)
+            self.message("Invalid name (allowed: A-Z a-z 0-9 . _ + -, patterns such as php* or *php*)", True)
             return
+        self.last_deep = comp
         if all_hosts:
             tgt = self.data_target() or self.target.text.strip() or "*"
             hosts = list(self.rows())
@@ -2365,11 +2477,12 @@ class App(object):
         m = self.selected_name()
         all_cb = lambda: self.delete_deep(list(self.deep))
         if m in self.deep and n_all > 1:
+            # y / Enter: all of them - what X is pressed for most; h: this host only
             self.ask("Delete deep search results?",
-                     ["y: of the selected host '%s' (search '%s')" % (m, self.deep[m].get("comp", "?")),
-                      "a: of all %d hosts - %s" % (n_all, what),
+                     ["y / Enter: of all %d hosts - %s" % (n_all, what),
+                      "h: only of the selected host '%s' (search '%s')" % (m, self.deep[m].get("comp", "?")),
                       "The full scan stays; hosts found only by the deep search are hidden again."],
-                     lambda: self.delete_deep([m]), {"a": ("all hosts", all_cb)})
+                     all_cb, {"h": ("this host only", lambda: self.delete_deep([m]))})
         else:
             self.ask("Delete deep search results?",
                      ["Of %s: %s" % ("'%s'" % m if m in self.deep else "all %d hosts" % n_all, what),
@@ -2434,8 +2547,8 @@ class App(object):
         if not any(groups.values()):
             if comp == "*":
                 L.append(("The full scan only reads the package lists (tabs 2 and 3).", A["dim"], None))
-                L.append(("Programs, libraries, processes and services are searched by the deep search: enter a "
-                          "name in Pkg, then F6 (this host) or F7 (all hosts).", A["dim"], None))
+                L.append(("Programs, libraries, processes and services are searched by the deep search: "
+                          "F6 (this host) or F7 (all hosts), then the name.", A["dim"], None))
             else:
                 L.append(("no programs, libraries, processes or services found for '%s' outside of the packages"
                           % comp, A["dim"], None))
@@ -3412,6 +3525,9 @@ class App(object):
                 self.prompt = None
                 p["cb"](p["edit"].text)
             else:
+                e = p["edit"]
+                if p.get("replace") and not e.typed and isinstance(k, str) and len(k) == 1 and k.isprintable():
+                    e.set("")               # like the search fields: typing replaces the offered name
                 p["edit"].handle(k)
             return True
         if self.popup:
@@ -3544,13 +3660,9 @@ class App(object):
             # new scan of the same kind as shown: full scan, or the deep search
             self.start_search(self.component() if (self.run or self.loaded) and self.component() != "*" else "*")
         elif k in (curses.KEY_F6, curses.KEY_F7):
-            self.apply_fields()             # F6 in the Pkg field confirms the name, like Enter
-            comp = self.comp.text.strip()
-            if comp in ("", "*"):
-                self.message("F6/F7 = deep search for a package/program name (files, processes, containers) "
-                             "on the selected host / all hosts: enter it in Pkg (p) first", True)
-            else:
-                self.deep_search(comp, all_hosts=(k == curses.KEY_F7))
+            if self.focus == "comp":
+                self.apply_fields()         # F6 in the Pkg field confirms the name, like Enter
+            self.ask_deep_search(all_hosts=(k == curses.KEY_F7))
         elif k == "r":
             self.rescan_selected()
         elif k == "S":

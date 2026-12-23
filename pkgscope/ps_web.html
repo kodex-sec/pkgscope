@@ -58,6 +58,7 @@ td.pk { white-space: normal; min-width: 160px; }
 tbody tr { cursor: pointer; }
 tbody tr:hover { background: color-mix(in srgb, var(--sel) 50%, transparent); }
 tbody tr.sel { background: var(--sel); }
+body.nofnd .fnd { display: none; } td.fnd { white-space: nowrap; }
 td.st-FOUND { color: var(--ok); } td.st-ERROR, td.st-STALE { color: var(--err); }
 td.st-NOT_FOUND, td.st-HINTS_ONLY, td.st-SEARCHING { color: var(--muted); }
 .empty { padding: 14px; color: var(--muted); font-family: var(--mono); font-size: 13px; }
@@ -116,7 +117,7 @@ dialog a { color: var(--accent); }
   <div class="tablebox">
     <table>
       <thead><tr>
-        <th data-sort="Target">TARGET</th><th data-sort="OS">OS</th><th>STATUS</th>
+        <th data-sort="Target">TARGET</th><th data-sort="OS">OS</th><th>STATUS</th><th class="fnd" title="where the name was found: pkg packages, ctr containers, file programs/libraries/directories, proc processes/ports, unit systemd, img container/image ENV and files">FOUND IN</th>
         <th data-sort="Containers">CONTAINERS</th><th data-sort="Packages" id="pkghead">PACKAGES</th>
         <th data-sort="CVEs">CVEs (C/H/M/L)</th>
       </tr></thead>
@@ -271,6 +272,7 @@ async function loadState() {
   $("status").textContent = st.status.join("  |  ");
   showOsv(st.osv || {});
   $("pkghead").textContent = st.pkg_head;
+  document.body.classList.toggle("nofnd", !st.rows.some((r) => r.found));   // nothing searched: no FOUND IN
   document.querySelectorAll("th[data-sort]").forEach((th) =>
     th.classList.toggle("sorted", th.dataset.sort === $("sort").value));
   S.rows = st.rows;
@@ -280,6 +282,7 @@ async function loadState() {
     const tr = document.createElement("tr");
     tr.dataset.host = r.minion;
     const cells = [[r.minion, ""], [r.os, ""], [r.status, "st-" + r.status],
+                   [r.found || "-", "fnd " + (r.found_ok ? "ok" : "dim")],
                    [r.containers, r.containers === "-" ? "dim" : ""], [r.packages, r.error ? "pk err" : "pk"],
                    [r.cves, r.cves_cls]];
     for (const [text, cls] of cells) {

@@ -77,7 +77,7 @@ WEB_TEXT = [(re.compile(a), b) for a, b in [
     (r"- 'c' checks again", "- check again in the console (c)"),
     (r"; r rescans this host", "; a rescan in the console (r) replaces it"),
     (r"rescan the host \(r\)", "rescan the host in the console (r)"),
-    (r"enter a name in Pkg, then F6 \(this host\) or F7 \(all hosts\)", "run it in the console (F6/F7)"),
+    (r"F6 \(this host\) or F7 \(all hosts\), then the name", "run it in the console (F6/F7)"),
     (r"\s+F6: again, F7: all hosts, X: delete", ""),
     (r"\s*\(F6: again\)", ""),
     (r" - F6 starts it again", ""),
@@ -199,8 +199,10 @@ class Web(object):
         out = []
         for r in rows:
             cell, cattr = v.cve_cell(r["minion"])
+            fnd, fnd_ok = v.found_cell(r)          # FOUND IN: where the name was found
             err = r.get("error") or ""
             out.append({"minion": r["minion"], "os": r.get("os", ""), "status": v.row_status(r),
+                        "found": fnd, "found_ok": fnd_ok,
                         "containers": ps_data.container_cell(r) if not err else "",
                         "packages": err or v.version_str(r, bare=True), "cves": cell, "cves_cls": _cls(cattr),
                         "error": bool(err), "stale": bool(r.get("stale"))})
