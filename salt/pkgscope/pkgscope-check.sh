@@ -31,7 +31,7 @@
 # (other users' rootless containers, /proc/*/maps, protected directories).
 # =============================================================================
 
-SCRIPT_VERSION="1.7.4"
+SCRIPT_VERSION="1.7.5"
 
 # ----------------------------------------------------------------------------
 # Defaults
@@ -350,14 +350,21 @@ while [[ -n "$_p" && "$_p" != "0" && "$_p" != "1" ]]; do
     _p=$(awk '/^PPid:/ {print $2}' "/proc/$_p/status" 2>/dev/null)
 done
 unset _p
-# is_self <pid> [args]: args as listed - our own short-lived subshells
-# (proc_list's $(...)) are gone when checked, their cmdline is empty then
+# is_self <pid> [args]: this script and its subshells. args as listed -
+# our own short-lived subshells (proc_list's $(...)) are gone when
+# checked, their cmdline is empty then. The parents of the script (Salt
+# job, ssh session, sudo) are not "self": see is_ancestor.
 is_self() {
     local pid="$1" cmd
-    [[ "$ANCESTORS" == *" $pid "* ]] && return 0
+    [[ "$pid" == "$$" ]] && return 0
     [[ -n "$SELF_CMDLINE" && "${2:-}" == "$SELF_CMDLINE" ]] && return 0
     cmd=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | sed 's/ $//')
     [[ -n "$SELF_CMDLINE" && "$cmd" == "$SELF_CMDLINE" ]]
+}
+# is_ancestor <pid>: a parent of this script - salt-minion, or sshd,
+# sshd-session, sh -c and sudo with the ssh backend
+is_ancestor() {
+    [[ "$ANCESTORS" == *" $1 "* && "$1" != "$$" ]]
 }
 
 # is_ignored_proc <pid> <args>: a process on the ignore list (--proc-ignore,
@@ -696,6 +703,9 @@ check_processes() {
             # (/tmp/pkgscope.XXXXXX) and the console UI - no find
             [[ "$args" == *pkgscope-check* || "$args" == */tmp/pkgscope.* \
                || "$args" == *pkgscope.py* ]] && continue
+            # the search word only in the arguments of a parent: the
+            # command line that started this check, no find
+            is_ancestor "$pid" && continue
             is_ignored_proc "$pid" "$args" && continue
             hit=process_args
         fi
@@ -714,6 +724,10 @@ check_processes() {
             bin_version_cached "$exe"
             pver="$BIN_V"; pfull="$BIN_RAW"
         fi
+        # a parent found by its name is a real find (a search for sshd with
+        # the ssh backend: the sshd listener and the sessions this check
+        # runs in) - listed, with a note
+        is_ancestor "$pid" && extra+=" (this check runs under it)"
         add_finding "$hit" "pid=$pid" "user=$user exe=${exe:-?}$ctr cmd=${args:0:200}$extra" "$pver" "$pfull"
     done < <(proc_list)
 
