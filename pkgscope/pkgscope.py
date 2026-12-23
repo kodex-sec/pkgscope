@@ -127,6 +127,10 @@ Search
                   kev: only the CVEs that are exploited in the wild (CISA
                   KEV catalog) - marked KEV in the table and the CVE tab,
                   shown at any severity.
+                  A single CVE ID (CVE-2026-1234 or just 2026-1234) is
+                  also looked up at OSV: the title bar shows 'found on
+                  osv.dev' (known, even if no host has it) or 'not on
+                  osv.dev' next to the filter.
                   * or empty = everything. All three fields start with *;
                   the first character typed replaces it, a field left
                   empty shows * again.
@@ -359,6 +363,7 @@ class App(object):
         self.saved_run = None
         self.loaded_dirty = False   # loaded result with new CVE data, not saved yet
         self._cve_cache = {}        # minion -> (result, filter key, row, cve_of() result)
+        self.osv_known = {}         # CVE ID of the CVE filter -> OSV lookup {"state", "known", ...}
         self.ascii = "UTF-8" not in (locale.getpreferredencoding() or "").upper()
         self._init_colors()
         try:
@@ -577,6 +582,35 @@ class App(object):
         """Active CVE filter in lower case; '' for an empty field or '*'."""
         t = self.filter.applied.strip()
         return "" if t in ("", "*") else t.lower()
+
+    def osv_badge(self):
+        """Title bar after the CVE filter: is the one CVE ID searched for known
+        at OSV - also when no host has it? Looked up once per ID in a thread
+        (same lookup as the CVE list F4); '' for any other filter."""
+        cve = self.filter.applied.strip().upper()
+        if re.match(r"^\d{4}-\d{4,}$", cve):
+            cve = "CVE-" + cve              # 2026-127227 -> CVE-2026-127227
+        if not ps_data.CVE_ID_RE.match(cve) or not self.cfg.get("use_osv", True):
+            return ""
+        lk = self.osv_known.get(cve)
+        if lk is None:
+            lk = self.osv_known[cve] = {"state": "running"}
+
+            def run():
+                try:
+                    res = self.checker.osv.lookup_cve(cve)
+                    res["state"] = "done"
+                except Exception as e:      # network, proxy ... - asked again with the next Enter
+                    res = {"state": "error", "error": str(e)[:200]}
+                self.osv_known[cve] = res
+            t = threading.Thread(target=run)
+            t.daemon = True
+            t.start()
+        if lk["state"] == "running":
+            return "osv.dev ..."
+        if lk["state"] == "error":
+            return "osv.dev: lookup failed"
+        return "found on osv.dev" if lk["known"] else "not on osv.dev"
 
     @staticmethod
     def cve_hit(m, f):
@@ -1416,11 +1450,22 @@ class App(object):
         x = self.draw_field(0, x, " Target: ", self.target, fw_in, "target")
         clock = time.strftime("%Y-%m-%d %H:%M") + " "
         label = " CVE Filter: "
-        fw = min(24, W - x - len(label) - 1 - len(clock))     # room for the filter next to the clock
+        badge = self.osv_badge()
+        badge = (" " + badge + " ") if badge else ""
+        # room for the filter next to the OSV badge and the clock; narrow: the clock goes first, then the badge
+        fw = min(24, W - x - len(label) - 1 - len(clock) - len(badge))
         show_clock = fw >= 8
         if not show_clock:
-            fw = max(8, min(24, W - x - len(label)))
-        self.draw_field(0, x, label, self.filter, fw, "filter")
+            fw = min(24, W - x - len(label) - 1 - len(badge))
+            if fw < 8:
+                badge = ""
+                fw = max(8, min(24, W - x - len(label)))
+        xb = self.draw_field(0, x, label, self.filter, fw, "filter")
+        if badge:
+            a = self.A["title"] | curses.A_BOLD
+            if "found" in badge:
+                a = self.A["ok"] | curses.A_REVERSE
+            self.put(0, xb, badge, a)
         if show_clock:
             self.put(0, W - len(clock), clock, self.A["title"] | curses.A_BOLD)
 
@@ -3536,6 +3581,8 @@ class App(object):
         """Enter: the typed Pkg, Target and CVE filter text counts."""
         for e in (self.comp, self.target, self.filter):
             e.applied = e.text
+        for c in [c for c, lk in self.osv_known.items() if lk.get("state") == "error"]:
+            del self.osv_known[c]           # failed OSV lookup: Enter asks again
 
     def selected_name(self):
         vis = self.visible()
