@@ -2765,7 +2765,7 @@ class App(object):
             if kind == "head":
                 rows.append({"kind": "head", "label": label})
             elif kind == "note":
-                rows.append({"kind": "head", "label": "%s (%s)" % (label, ps_config.short_path(ps_config.user_config_file())),
+                rows.append({"kind": "head", "label": "%s (%s)" % (label, ps_config.short_path(ps_config.USER_CONFIG)),
                              "dim": True})
             elif kind == "flag":
                 rows.append({"kind": "flag", "key": key, "label": label,

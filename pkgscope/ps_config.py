@@ -2,8 +2,6 @@
 
 Precedence: defaults < /etc/pkgscope.json < ~/.config/pkgscope/config.json
             < --config FILE < command line
-The files of the former name (compscan) are still read: /etc/compscan.json
-and ~/.config/compscan/config.json as long as the new one does not exist.
 """
 import copy
 import json
@@ -176,20 +174,12 @@ DEFAULTS = {
 }
 
 USER_CONFIG = os.path.expanduser("~/.config/pkgscope/config.json")
-LEGACY_USER_CONFIG = os.path.expanduser("~/.config/compscan/config.json")   # former name
-
-
-def user_config_file():
-    """User config to read: the new one, else the one of the former name."""
-    if not os.path.isfile(USER_CONFIG) and os.path.isfile(LEGACY_USER_CONFIG):
-        return LEGACY_USER_CONFIG
-    return USER_CONFIG
 
 
 def user_settings():
     """Content of the user config file ({} if there is none)."""
     try:
-        with open(user_config_file()) as fh:
+        with open(USER_CONFIG) as fh:
             return json.load(fh)
     except (OSError, IOError, ValueError):
         return {}
@@ -198,7 +188,7 @@ def user_settings():
 def save_user(updates):
     """Merge 'updates' into the user config file (~/.config/pkgscope/config.json)
     and return its path."""
-    data = user_settings()          # also takes over the file of the former name
+    data = user_settings()
     data.update(updates)
     d = os.path.dirname(USER_CONFIG)
     if not os.path.isdir(d):
@@ -215,7 +205,6 @@ def save_user(updates):
 
 
 CONFIG_FILES = [
-    "/etc/compscan.json",       # former name
     "/etc/pkgscope.json",
 ]
 
@@ -231,7 +220,7 @@ def _merge(base, extra):
 
 def load(path=None):
     cfg = copy.deepcopy(DEFAULTS)
-    files = list(CONFIG_FILES) + [user_config_file()]
+    files = list(CONFIG_FILES) + [USER_CONFIG]
     if path:
         files.append(path)
     loaded = []

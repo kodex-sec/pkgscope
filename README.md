@@ -248,14 +248,6 @@ results/, cache/, log/        scan results, CVE answers and the log (created at 
   what it checks, options, JSON format, running it directly via Salt
 - [SECURITY.md](SECURITY.md) - how to report a security problem
 
-## Migrating from compscan
-
-PkgScope was called *compscan* before. Settings, saved results and the hosts
-file of the old name (`~/.config/compscan/`, `~/.cache/compscan/results/`)
-are still read. With Salt, deploy the check script under its new path
-(`cp -r salt/pkgscope /srv/salt/`); the old `salt://component_check/` can be
-removed afterwards.
-
 ## License
 
 PkgScope is released under the [MIT License](LICENSE).

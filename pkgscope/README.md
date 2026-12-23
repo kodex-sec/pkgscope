@@ -304,9 +304,9 @@ there as root and removes it again (10 hosts in parallel, `ssh_parallel`).
 The hosts come from a CSV file; pkgscope uses the first one it finds:
 `--hosts FILE` or `ssh_hosts_file` in the config, `hosts.csv` in the
 current directory, next to `pkgscope.py`, in `~/.config/pkgscope/`, in the
-repository root, in `~/.config/compscan/` (former name). `hosts.csv` is ignored by git everywhere in the
-repository; see `hosts.csv.example`. If none is found, the start menu lists
-the searched paths.
+repository root. `hosts.csv` is ignored by git everywhere in the
+repository; see `hosts.csv.example`. If none is found, the start menu
+lists the searched paths.
 
 ```
 host

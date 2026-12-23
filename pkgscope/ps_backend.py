@@ -546,7 +546,6 @@ def hosts_file_candidates(cfg):
              os.path.join(os.getcwd(), "hosts.csv"),
              os.path.join(os.path.dirname(os.path.abspath(__file__)), "hosts.csv"),
              "~/.config/pkgscope/hosts.csv",
-             "~/.config/compscan/hosts.csv",        # former name
              os.path.join(REPO, "hosts.csv")]
     out = []
     for c in cands:
@@ -993,8 +992,7 @@ def results_dirs(cfg):
     directory is not writable, and the location of older versions)."""
     first = os.path.expanduser(cfg.get("results_dir") or "") or os.path.join(REPO, "results")
     out = [first]
-    for old in (os.path.join(ps_config.HOME_CACHE, "results"),
-                os.path.expanduser("~/.cache/compscan/results")):      # former name
+    for old in (os.path.join(ps_config.HOME_CACHE, "results"),):
         if os.path.abspath(old) not in [os.path.abspath(x) for x in out]:
             out.append(old)
     return out
