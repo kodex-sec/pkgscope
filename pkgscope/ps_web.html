@@ -226,16 +226,21 @@ function showOsv(o) {
   clearTimeout(osvTimer);
   el.hidden = !o.state;
   if (!o.state) return;
-  const M = { running: ["…", "", "asking OSV ..."],
-              known: ["\u2714", "yes", "found on osv.dev"],
-              unknown: ["\u2718", "no", "not on osv.dev - unknown to OSV (yet)"],
-              error: ["?", "no", "OSV lookup failed - asked again in a minute"] }[o.state];
+  const n = o.cves.length, many = n > 1;
+  const M = { running: ["…", ""], known: ["\u2714", "yes"], unknown: ["\u2718", "no"],
+              partial: [`${o.known.length}/${n} \u2718`, "no"], error: ["?", "no"] }[o.state];
   el.textContent = "OSV ";
   const b = document.createElement("b");
   b.textContent = M[0];
   if (M[1]) b.className = M[1];
   el.append(b);
-  el.title = o.cve + ": " + M[2];
+  const tip = [];
+  if (o.known.length) tip.push((many ? "known: " + o.known.join(", ") : o.cves[0] + ": found on osv.dev"));
+  if (o.unknown.length) tip.push((many ? "not on osv.dev: " + o.unknown.join(", ")
+                                       : o.cves[0] + ": not on osv.dev - unknown to OSV (yet)"));
+  if (o.error.length) tip.push("lookup failed (asked again in a minute): " + o.error.join(", "));
+  if (o.running.length) tip.push("asking OSV: " + o.running.join(", "));
+  el.title = tip.join("\n");
   if (o.state === "running") osvTimer = setTimeout(loadState, 1500);
 }
 

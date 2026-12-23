@@ -127,10 +127,12 @@ Search
                   kev: only the CVEs that are exploited in the wild (CISA
                   KEV catalog) - marked KEV in the table and the CVE tab,
                   shown at any severity.
-                  A single CVE ID (CVE-2026-1234 or just 2026-1234) is
-                  also looked up at OSV: next to the filter the title bar
-                  shows OSV with a green check mark (known, even if no
-                  host has it) or a red cross (not known to OSV).
+                  CVE IDs (CVE-2026-1234 or just 2026-1234) that no host
+                  has are looked up at OSV: next to the filter the title
+                  bar shows OSV with a green check mark (all known, even
+                  if no host has them) or a red cross (not known to OSV;
+                  2/3: only two of three known - the others are named in
+                  the message line).
                   * or empty = everything. All three fields start with *;
                   the first character typed replaces it, a field left
                   empty shows * again.
@@ -587,43 +589,91 @@ class App(object):
         t = self.filter.applied.strip()
         return "" if t in ("", "*") else t.lower()
 
-    def osv_state(self):
-        """Is the one CVE ID of the CVE filter known at OSV - also when no
-        host has it? -> (CVE ID, "running" | "known" | "unknown" | "error"),
-        ("", "") for any other filter. Looked up once per ID in a thread (same
-        lookup as the CVE list F4); shown in the title bar and the web view."""
-        cve = self.filter.applied.strip().upper()
-        if re.match(r"^\d{4}-\d{4,}$", cve):
-            cve = "CVE-" + cve              # 2026-127227 -> CVE-2026-127227
-        if not ps_data.CVE_ID_RE.match(cve) or not self.cfg.get("use_osv", True):
-            return "", ""
+    def osv_ids(self):
+        """The full CVE IDs of the CVE filter, in order, without duplicates
+        (2026-127227 counts as CVE-2026-127227); patterns, advisory IDs and
+        kev are left out."""
+        out = []
+        for t in re.split(r"[,\s]+", self.filter.applied.strip().upper()):
+            if re.match(r"^\d{4}-\d{4,}$", t):
+                t = "CVE-" + t
+            if ps_data.CVE_ID_RE.match(t) and t not in out:
+                out.append(t)
+        return out
+
+    def _osv_check(self, cve):
+        """OSV state of one CVE ID: {"state": "running" | "known" | "unknown"
+        | "error", "host": True when a host has it}. A CVE on a host is known
+        at once; the others are looked up once in a thread (same lookup as
+        the CVE list F4); a failed lookup is asked again after a minute."""
         lk = self.osv_known.get(cve)
         if lk is not None and lk["state"] == "error" and time.time() - lk.get("t", 0) > 60:
-            lk = None                       # failed: asked again after a minute (or with Enter)
-        if lk is None:
-            lk = self.osv_known[cve] = {"state": "running"}
+            lk = None
+        if lk is not None:
+            return lk
+        for m in self.rows():
+            r = self.checker.get(m) or {}
+            if any(x.get("cve", "").upper() == cve for x in r.get("matches") or []):
+                lk = self.osv_known[cve] = {"state": "known", "host": True}
+                return lk
+        lk = self.osv_known[cve] = {"state": "running"}
 
-            def run():
-                try:
-                    res = self.checker.osv.lookup_cve(cve)
-                    res["state"] = "known" if res.get("known") else "unknown"
-                except Exception as e:      # network, proxy ...
-                    res = {"state": "error", "error": str(e)[:200], "t": time.time()}
-                self.osv_known[cve] = res
-            t = threading.Thread(target=run)
-            t.daemon = True
-            t.start()
-        return cve, lk["state"]
+        def run():
+            try:
+                res = self.checker.osv.lookup_cve(cve)
+                res["state"] = "known" if res.get("known") else "unknown"
+            except Exception as e:      # network, proxy ...
+                res = {"state": "error", "error": str(e)[:200], "t": time.time()}
+            self.osv_known[cve] = res
+        t = threading.Thread(target=run)
+        t.daemon = True
+        t.start()
+        return lk
+
+    def osv_state(self):
+        """Are the CVE IDs of the CVE filter known - also when no host has
+        them? -> {"state", "cves", "known", "unknown", "error"} (the lists
+        name the IDs); state: running (a lookup still runs), known (all),
+        unknown (none), partial, error (a lookup failed, the rest known).
+        None without a full CVE ID in the filter or with use_osv off."""
+        ids = self.osv_ids()
+        if not ids or not self.cfg.get("use_osv", True):
+            return None
+        by = dict((c, self._osv_check(c)["state"]) for c in ids)
+        out = {"cves": ids}
+        for k in ("known", "unknown", "error", "running"):
+            out[k] = [c for c in ids if by[c] == k]
+        if out["running"]:
+            out["state"] = "running"
+        elif len(out["known"]) == len(ids):
+            out["state"] = "known"
+        elif out["unknown"]:
+            out["state"] = "partial" if out["known"] else "unknown"
+        else:
+            out["state"] = "error"
+        return out
 
     def osv_badge(self):
         """Title bar after the CVE filter: [(text, attr)] - OSV with a green
-        check mark (known), a red cross (unknown), ? (lookup failed)."""
-        st = self.osv_state()[1]
-        if not st:
+        check mark (all known), a red cross (unknown; 2/3 when only some are
+        known), ? (a lookup failed). Which ones OSV does not know: once in
+        the message line."""
+        o = self.osv_state()
+        if not o:
             return []
+        st = o["state"]
+        if st in ("partial", "unknown", "error") and getattr(self, "_osv_told", None) != (o["cves"], st):
+            self._osv_told = (o["cves"], st)
+            if len(o["cves"]) > 1 and o["unknown"]:
+                self.message("Not known at OSV: %s" % ", ".join(o["unknown"]), True)
+            elif st == "error":
+                self.message("OSV lookup failed (asked again in a minute): %s"
+                             % self.osv_known[o["error"][0]].get("error", ""), True)
+        cross = "no" if self.ascii else "\u2718"
         mark = {"running": ("...", self.A["title"]),
                 "known": ("ok" if self.ascii else "\u2714", self.A["osv_ok"]),
-                "unknown": ("no" if self.ascii else "\u2718", self.A["osv_no"]),
+                "unknown": (cross, self.A["osv_no"]),
+                "partial": ("%d/%d %s" % (len(o["known"]), len(o["cves"]), cross), self.A["osv_no"]),
                 "error": ("?", self.A["osv_no"])}[st]
         return [(" OSV ", self.A["title"] | curses.A_BOLD), (mark[0] + " ", mark[1])]
 
